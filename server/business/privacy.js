@@ -1,12 +1,14 @@
 // Privacy (Feature 8): "Delete everything" wipes this business's data on this computer: memory,
-// past conversations, reminders, the Activity record, the About page, leads, quotes, website
-// reports and logs. It keeps only what Jarvis needs to keep working and protecting the owner:
-// the keys (.env files), the settings (quiet hours, brief time, spending limit) and this month's
-// spending total, so the limit still holds. It never touches anything in Google or on the website,
+// past conversations, added files, reminders, the Activity record, the About page, leads, quotes,
+// website reports, website copies, agent results, Jarvis's own browser profile and logs. It keeps
+// only what Jarvis needs to keep working and protecting the owner: the keys (.env files), the
+// settings (quiet hours, brief time, spending limit) and this month's spending total, so the limit
+// still holds. It never touches anything in Google or on the website,
 // and never anything outside the data folder it is given.
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { DATA_DIR_NAME } from '../config.js';
 
 /** Kept, by their place inside the data folder. */
 export function isKept(rel) {
@@ -43,5 +45,5 @@ export function deleteData(root) {
 }
 
 export const PRIVACY_FACTS = Object.freeze({
-  stays: 'Everything Jarvis keeps is in one folder on this computer (business-data): what it remembers, past conversations, reminders, the Activity record, your About page, leads, quotes and website reports.',
+  stays: `Everything Jarvis keeps is in one folder on this computer (${DATA_DIR_NAME}): what it remembers, past conversations, files you added, reminders, the Activity record, your About page, leads, quotes, website reports, Jarvis’s copies of your websites, your saved agents and their results, follow-ups, and what you set on the Autopilot tab.`,
 });

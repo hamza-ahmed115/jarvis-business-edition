@@ -173,7 +173,7 @@ const WRAP_UP_TAIL = new RegExp(`^(?:\\s*(?:${[...WRAP_UP].sort((x, y) => y.leng
 
 /** True when the owner is closing the conversation ("that's all", "thanks Jarvis, that's it", "bye"). AC-2 */
 export function isEndPhrase(text) {
-  // His calling Jarvis by name ("thanks Jarvis, that's all") doesn't change the meaning.
+  // The owner's calling Jarvis by name ("thanks Jarvis, that's all") doesn't change the meaning.
   const t = normalise(text).replace(/\bjarvis\b/g, ' ').replace(/\s+/g, ' ').trim();
   if (!t || t.split(' ').length > 10) return false;
   return END_PHRASES.some((re) => {
@@ -187,8 +187,8 @@ export function normalise(text) {
 }
 
 // ---------------------------------------------------------------- end of the owner's turn (AC-56)
-// Words people trail off on mid-thought ("I was thinking we could… um… and"). If his words
-// so far end on one of these, he is probably not finished.
+// Words people trail off on mid-thought ("I was thinking we could… um… and"). If the owner's words
+// so far end on one of these, the owner is probably not finished.
 const TRAILING = new Set([
   'and', 'but', 'so', 'or', 'because', 'cause', 'um', 'umm', 'uh', 'er', 'erm', 'hmm', 'like',
   'the', 'a', 'an', 'to', 'with', 'if', 'then', 'which', 'that', 'than', 'of', 'for', 'about',
@@ -250,7 +250,7 @@ export function turnShape(text) {
   return words.length >= 4 ? 'complete' : 'unsure';
 }
 
-/** How long a quiet gap must last before his words are sent, in ms (constants passed in). */
+/** How long a quiet gap must last before the owner's words are sent, in ms (constants passed in). */
 export function endOfTurnWait(text, { completeMs, unsureMs, unfinishedMs }) {
   const shape = turnShape(text);
   return shape === 'complete' ? completeMs : shape === 'unfinished' ? unfinishedMs : unsureMs;

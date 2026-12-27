@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { isWindows, resolveWindowsGws, WINDOWS_COMMAND_LIMIT } from './windows.js';
 
 // The gws commands the tools may run. All of them only read.
 export const READ_METHODS = Object.freeze([
@@ -58,8 +59,10 @@ export class GoogleError extends Error {
 /**
  * Where gws is: GWS_PATH from settings, else ~/.local/bin/gws (where it is installed; a
  * double-clicked start doesn't have that folder on its PATH), else plain "gws" from the PATH.
+ * On Windows: always the full path of gws.exe (see resolveWindowsGws).
  */
-export function resolveGwsPath(configured, { home = os.homedir(), exists = fs.existsSync } = {}) {
+export function resolveGwsPath(configured, { home = os.homedir(), exists = fs.existsSync, platform = process.platform, env = process.env } = {}) {
+  if (isWindows(platform)) return resolveWindowsGws(configured, { home, exists, env });
   if (configured) return configured.startsWith('~/') ? path.join(home, configured.slice(2)) : configured;
   const local = path.join(home, '.local', 'bin', 'gws');
   return exists(local) ? local : 'gws';
@@ -107,7 +110,7 @@ export function parseAnswer(stdout, { allowEmpty = false } = {}) {
  * Resolves with gws's JSON answer, or rejects with a GoogleError. Logs only the kind, the method,
  * the exit code and the time taken.
  */
-function runner({ allowed, list, gwsPath, logs, run, timeoutMs, maxBytes }) {
+function runner({ allowed, list, gwsPath, logs, run, timeoutMs, maxBytes, platform = process.platform }) {
   return function call(method, params = {}, body = undefined, upload = undefined) {
     if (!allowed.includes(method)) {
       logs?.error('google', `refused a method that is not on the ${list} list (${String(method).slice(0, 60)})`);
@@ -124,12 +127,17 @@ function runner({ allowed, list, gwsPath, logs, run, timeoutMs, maxBytes }) {
       || !path.isAbsolute(upload.path) || !/\.html$/i.test(upload.path) || upload.contentType !== 'text/html')) {
       return Promise.reject(new GoogleError('google-error', 'upload not allowed'));
     }
-    const bin = resolveGwsPath(gwsPath());
+    const bin = resolveGwsPath(gwsPath(), { platform });
     // A stand-in gws written in JavaScript (test mode) runs with this same Node, so it works
     // even when "node" isn't on the PATH.
     const [file, pre] = bin.endsWith('.js') ? [process.execPath, [bin]] : [bin, []];
     const args = [...pre, ...method.split(' '), '--params', JSON.stringify(params), ...(body !== undefined ? ['--json', JSON.stringify(body)] : []),
       ...(upload !== undefined ? ['--upload', upload.path, '--upload-content-type', upload.contentType] : [])];
+    // Windows can't start a program with more than about 32,000 characters of instructions: said before anything is sent.
+    if (isWindows(platform) && args.reduce((n, a) => n + a.length + 3 + (a.match(/["\\]/g)?.length || 0), file.length) > WINDOWS_COMMAND_LIMIT) {
+      logs?.error('google', `google-error from "${method}" (too long for Windows)`);
+      return Promise.reject(new GoogleError('google-error', 'too long for Windows'));
+    }
     const started = Date.now();
     return new Promise((resolve, reject) => {
       run(file, args, { timeout: timeoutMs, maxBuffer: maxBytes, windowsHide: true }, (err, stdout = '', stderr = '') => {
@@ -161,8 +169,8 @@ function runner({ allowed, list, gwsPath, logs, run, timeoutMs, maxBytes }) {
  * @param logs      Jarvis's logs (only kinds, methods, exit codes and times are written)
  * @param run       execFile, or a stand-in in tests
  */
-export function createGoogle({ gwsPath = () => '', logs = null, run = execFile, timeoutMs = GOOGLE_TIMEOUT_MS, maxBytes = GOOGLE_MAX_BYTES } = {}) {
-  const call = runner({ allowed: READ_METHODS, list: 'read', gwsPath, logs, run, timeoutMs, maxBytes });
+export function createGoogle({ gwsPath = () => '', logs = null, run = execFile, timeoutMs = GOOGLE_TIMEOUT_MS, maxBytes = GOOGLE_MAX_BYTES, platform } = {}) {
+  const call = runner({ allowed: READ_METHODS, list: 'read', gwsPath, logs, run, timeoutMs, maxBytes, platform });
   // Reads never carry a body.
   return { call: (method, params = {}) => call(method, params) };
 }
@@ -171,7 +179,7 @@ export function createGoogle({ gwsPath = () => '', logs = null, run = execFile, 
  * The writer: only the methods in WRITE_METHODS. Created in server/app.js and handed only to the
  * approval executor (server/approvals.js); the tools never receive it (tested).
  */
-export function createGoogleWriter({ gwsPath = () => '', logs = null, run = execFile, timeoutMs = GOOGLE_TIMEOUT_MS, maxBytes = GOOGLE_MAX_BYTES } = {}) {
-  const call = runner({ allowed: WRITE_METHODS, list: 'write', gwsPath, logs, run, timeoutMs, maxBytes });
+export function createGoogleWriter({ gwsPath = () => '', logs = null, run = execFile, timeoutMs = GOOGLE_TIMEOUT_MS, maxBytes = GOOGLE_MAX_BYTES, platform } = {}) {
+  const call = runner({ allowed: WRITE_METHODS, list: 'write', gwsPath, logs, run, timeoutMs, maxBytes, platform });
   return { write: (method, params, body, upload) => call(method, params, body, upload) };
 }

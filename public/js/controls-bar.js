@@ -1,5 +1,5 @@
-// When the controls bar shows: it appears when the mouse moves and fades once the mouse is still,
-// but never while he is using it. The rules are separate from the page so they can be tested in Node
+// When the controls bar is bright: when the mouse moves, then it dims (the CSS keeps it readable and
+// clickable) once the mouse is still, but never while the owner is using it. The rules are separate from the page so they can be tested in Node
 // (tests/controls-bar.test.js); connectControlsBar() wires them to the real bar.
 
 export const BAR_STILL_MS = 2500;    // fades this long after the last mouse movement

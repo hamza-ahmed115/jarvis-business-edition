@@ -16,11 +16,11 @@ export function money(n) {
 /** The chip: its words and its look (the words change with the state, not just the colour). */
 export function chipLook(view) {
   if (!view) return { text: '…', cls: '' };
-  // Amber from 80%, and still amber when he chose to carry on past the limit.
+  // Amber from 80%, and still amber when the owner chose to carry on past the limit.
   return { text: view.chip, cls: view.state === 'paused' ? 'paused' : view.state === 'warning' || view.state === 'override' ? 'warn' : '' };
 }
 
-/** The limit he typed, as a number, or the error to show under the box. */
+/** The limit the owner typed, as a number, or the error to show under the box. */
 export function checkLimit(text) {
   const t = String(text ?? '').trim().replace(/^\$/, '');
   const n = Number(t);
@@ -43,7 +43,7 @@ export function overrideText(at) {
   return `Continuing this month anyway since ${d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}. The limit applies again from the 1st.`;
 }
 
-/** The safety net (AC-48): plain steps, no links that need his login. Menu names from Anthropic's docs. */
+/** The safety net (AC-48): plain steps, no links that need the owner's login. Menu names from Anthropic's docs. */
 export const CONSOLE_STEPS = [
   'In Chrome, go to platform.claude.com and sign in to the Anthropic Console.',
   'Open the Spend limits page (its address is platform.claude.com/spending/spend-limits).',
@@ -53,7 +53,7 @@ export const CONSOLE_STEPS = [
 
 /**
  * Should the window reload to change voices? At the monthly limit the free voice and Chrome's
- * listening are used, and the paid ones again once he raises the limit or continues. The window
+ * listening are used, and the paid ones again once the owner raises the limit or continues. The window
  * picks its voices when it opens, so it reloads, but only when nothing is going on.
  */
 export function voicesNeedReload({ pausedAtLoad, paidKeys, view }) {

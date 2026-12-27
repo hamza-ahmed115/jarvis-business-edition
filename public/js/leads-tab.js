@@ -2,6 +2,8 @@
 // waiting over a day first, each with a reply Jarvis can draft in the business's voice. "Send…"
 // only puts the usual approval card up under Jarvis: nothing is sent until the owner approves it.
 
+import { createFollowUps } from './follow-ups.js';
+
 const LEAD_ERRORS = {
   'google-login': 'Jarvis can’t see your email: the Google sign-in has expired. Open the Setup tab for the steps.',
   'google-permission': 'Google hasn’t given Jarvis permission to read your email. Sign in to Google again and tick every box.',
@@ -22,6 +24,7 @@ function ago(ms, now = Date.now()) {
 
 export function createLeadsTab({ sessionId, onCards }) {
   const st = { view: null, busy: false, msg: '', drafting: null, open: null };
+  const follow = createFollowUps({ sessionId, onCards, googleErrors: LEAD_ERRORS });
   const errorFor = (kind, writeError) => LEAD_ERRORS[kind] || writeError(kind);
 
   async function refresh(api, force) {
@@ -38,6 +41,7 @@ export function createLeadsTab({ sessionId, onCards }) {
     async load(_s, api) {
       const out = await api.bizPost('leads/list');
       st.view = out;
+      try { await follow.load(api); } catch { /* shown as not checked yet */ }
       if (!out.checkedAt) void refresh(api, false);
     },
     render(_s, api) {
@@ -48,7 +52,7 @@ export function createLeadsTab({ sessionId, onCards }) {
         <div class="btns"><button type="button" class="btn" data-act="leads-refresh"${st.busy ? ' disabled' : ''}>${st.busy ? 'Checking your inbox…' : 'Check again'}</button>
         ${v.checkedAt ? `<span class="foot">Checked ${esc(ago(v.checkedAt))}.</span>` : ''}</div>
         ${st.msg ? `<p class="err" role="status">${esc(st.msg)}</p>` : ''}`;
-      if (!v.items.length) return `${head}<div class="mempty"><h3>${st.busy ? 'Looking…' : 'No enquiries found'}</h3><div>${st.busy ? 'This takes a few seconds.' : 'When someone emails asking about your services, it shows up here.'}</div></div>`;
+      if (!v.items.length) return `${head}<div class="mempty"><h3>${st.busy ? 'Looking…' : 'No enquiries found'}</h3><div>${st.busy ? 'This takes a few seconds.' : 'When someone emails asking about your services, it shows up here.'}</div></div>${follow.render(api)}`;
       const rows = v.items.map((l) => {
         const tag = l.answered ? '<span class="tag ok">Answered</span>' : l.waiting ? '<span class="tag amber">Waiting over a day</span>' : '<span class="tag">New</span>';
         const open = st.open === l.id;
@@ -75,9 +79,10 @@ export function createLeadsTab({ sessionId, onCards }) {
               </div>` : ''}
           </div>`;
       }).join('');
-      return `${head}${v.waiting ? `<p class="note"><b>${v.waiting} waiting over a day.</b> A quick reply wins more work.</p>` : ''}<div class="leadlist">${rows}</div>`;
+      return `${head}${v.waiting ? `<p class="note"><b>${v.waiting} waiting over a day.</b> A quick reply wins more work.</p>` : ''}<div class="leadlist">${rows}</div>${follow.render(api)}`;
     },
     async onAct(act, b, _s, api) {
+      if (await follow.onAct(act, b, api)) return;
       const id = b.dataset.id;
       const textOf = () => api.sheet().querySelector(`textarea[data-draft="${CSS.escape(id)}"]`)?.value ?? '';
       const update = (lead) => { if (lead && st.view) st.view.items = st.view.items.map((x) => (x.id === lead.id ? lead : x)); };

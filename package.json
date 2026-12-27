@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "private": true,
   "description": "Jarvis Business Edition: a voice assistant for small business owners, running on their own computer.",
   "type": "module",
@@ -11,7 +11,10 @@
     "start": "node server/index.js"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.353",
     "@anthropic-ai/sdk": "1.8.0",
+    "jszip": "3.10.2",
+    "pdfjs-dist": "6.5.438",
     "ws": "8.22.1"
   }
 }

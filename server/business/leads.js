@@ -94,10 +94,10 @@ export function leadView(l, now) {
  */
 export function createLeads({ root = null, google, brain, business, now = () => Date.now(), logs = null } = {}) {
   const file = root ? path.join(root, 'business', 'leads.json') : null;
-  let data = { checkedAt: 0, seen: {}, leads: [] };
-  try { if (file) data = { ...data, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { /* first run */ }
+  let store = { checkedAt: 0, seen: {}, leads: [] };
+  try { if (file) store = { ...store, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { /* first run */ }
   let running = null;
-  const save = () => writeJsonFile(root, file, data, logs, 'leads');
+  const save = () => writeJsonFile(root, file, store, logs, 'leads');
 
   async function getMeta(id) {
     return google.call('gmail users messages get', {
@@ -122,6 +122,8 @@ export function createLeads({ root = null, google, brain, business, now = () => 
   }
 
   async function check() {
+    const data = store;            // "Delete everything" puts a new one in place: this one is then never saved
+    const gone = () => { if (data !== store) throw Object.assign(new Error('deleted'), { kind: 'gone' }); };
     const list = await google.call('gmail users messages list', { userId: 'me', q: INBOX_QUERY, maxResults: MAX_SCAN });
     const ids = (list.messages || []).map((m) => String(m.id)).filter((id) => /^[A-Za-z0-9_-]{6,64}$/.test(id));
     const fresh = ids.filter((id) => !Object.hasOwn(data.seen, id));
@@ -129,6 +131,7 @@ export function createLeads({ root = null, google, brain, business, now = () => 
       const metas = [];
       for (const id of fresh) metas.push(await getMeta(id));
       const block = metas.map((m) => `<email id="${m.id}">\nFrom: ${header(m, 'From')}\nReply-To: ${header(m, 'Reply-To')}\nSubject: ${header(m, 'Subject')}\nPreview: ${decodeEntities(m.snippet || '')}\n</email>`).join('\n');
+      gone();
       const answer = await brain().complete({ system: LEADS_SYSTEM, content: `<emails>\n${block}\n</emails>`, maxTokens: 2000, task: 'leads' });
       const found = parseLeads(answer.text, fresh);
       if (!found) throw Object.assign(new Error('unreadable'), { kind: 'unreadable' });
@@ -155,24 +158,25 @@ export function createLeads({ root = null, google, brain, business, now = () => 
     data.leads = data.leads.filter((l) => l.receivedAt >= cutoff);
     const listed = new Set(ids);
     for (const id of Object.keys(data.seen)) if (!listed.has(id) && !data.leads.some((l) => l.id === id)) delete data.seen[id];
+    gone();
     data.checkedAt = now();
     save();
   }
 
   function view() {
     const t = now();
-    const items = data.leads.filter((l) => !l.dismissed).map((l) => leadView(l, t))
+    const items = store.leads.filter((l) => !l.dismissed).map((l) => leadView(l, t))
       .sort((a, b) => (b.waiting - a.waiting) || (a.answered - b.answered) || (b.receivedAt - a.receivedAt));
-    return { checkedAt: data.checkedAt || null, items, waiting: items.filter((i) => i.waiting).length, open: items.filter((i) => !i.answered).length };
+    return { checkedAt: store.checkedAt || null, items, waiting: items.filter((i) => i.waiting).length, open: items.filter((i) => !i.answered).length };
   }
 
-  const find = (id) => data.leads.find((l) => l.id === String(id) && !l.dismissed);
+  const find = (id) => store.leads.find((l) => l.id === String(id) && !l.dismissed);
 
   return {
     view,
     /** Look at the inbox (reused if checked in the last 10 minutes, unless forced). */
     async refresh({ force = false } = {}) {
-      if (!force && data.checkedAt && now() - data.checkedAt < FRESH_MS) return { ok: true, ...view() };
+      if (!force && store.checkedAt && now() - store.checkedAt < FRESH_MS) return { ok: true, ...view() };
       running ||= check().finally(() => { running = null; });
       try {
         await running;
@@ -194,6 +198,7 @@ export function createLeads({ root = null, google, brain, business, now = () => 
       const answer = await brain().complete({ system: REPLY_SYSTEM, content, maxTokens: 1200, task: 'lead-reply' });
       const reply = cleanBlock(answer.text, MAX_REPLY);
       if (!reply) return { ok: false, kind: 'unreadable' };
+      if (find(id) !== l) return { ok: false, kind: 'gone' };      // deleted or set aside while Claude was writing
       l.draft = reply; l.draftAt = now();
       save();
       return { ok: true, lead: leadView(l, now()) };
@@ -223,6 +228,6 @@ export function createLeads({ root = null, google, brain, business, now = () => 
     /** After a send was approved, the lead counts as answered. */
     markAnswered(id) { const l = find(id); if (l) { l.answered = true; save(); } },
 
-    reset() { data = { checkedAt: 0, seen: {}, leads: [] }; },
+    reset() { store = { checkedAt: 0, seen: {}, leads: [] }; },
   };
 }

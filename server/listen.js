@@ -63,7 +63,7 @@ export function slimTurn(msg) {
   // How far into the stream Deepgram has got: lets the page resend only unheard audio after a drop.
   if (Number.isFinite(windowEnd) && windowEnd >= 0) out.audioEnd = windowEnd;
   if (msg.event === 'EndOfTurn') {
-    // How long Flux waited after his last word before deciding he had finished (for the timing log).
+    // How long Flux waited after the owner's last word before deciding the owner had finished (for the timing log).
     if (Number.isFinite(lastEnd) && Number.isFinite(windowEnd) && windowEnd >= lastEnd) out.eotMs = Math.round((windowEnd - lastEnd) * 1000);
     const c = Number(msg.end_of_turn_confidence);
     if (Number.isFinite(c)) out.confidence = Math.round(c * 100) / 100;

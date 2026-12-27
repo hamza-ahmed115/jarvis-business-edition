@@ -11,6 +11,7 @@ export const enquiriesTool = {
       + 'for "any new enquiries?", "any leads?" or "who do I need to get back to?". Shows which are waiting over a day. Draft replies are on '
       + 'the Business page, Leads tab: to reply, point them there (sending always goes through an approval card).',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
+    strict: false,
   },
   needsApproval: false,
   lookup: 'email',
@@ -35,10 +36,13 @@ export const enquiriesTool = {
 export const websiteCheckTool = {
   definition: {
     name: 'website_check',
-    description: 'Check the business\'s own website now: up or down, security certificate, domain renewal date, contact page, broken links and '
-      + 'main page speed. For "check my website", "is my website OK?". It only looks; it never changes the website or fills in its forms. '
-      + 'The full report with suggested fixes is on the Business page, Website tab.',
+    description: 'The free, quick health check of the business\'s own website (its address from the About your business page): up or down, '
+      + 'security certificate, domain renewal date, contact page, broken links and main page speed. Use it for "check my website", "is my website OK?" '
+      + 'or "is my site down?". It only looks; it never changes the website or fills in its forms. The full report with suggested fixes is on the '
+      + 'Business page, Website tab. For a full page-by-page audit of a site added in Settings → Websites, use check_website instead (paid); '
+      + 'never call both for one request.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
+    strict: false,
   },
   needsApproval: false,
   async run(_input, ctx) {

@@ -1,0 +1,9 @@
+{
+  "name": "jarvis-windows-sandbox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows only: Anthropic's sandbox tool, the locked-down space for website jobs and agents' scripts. Fetched by \"Turn on website jobs.bat\", never on a Mac.",
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84"
+  }
+}

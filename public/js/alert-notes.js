@@ -2,9 +2,11 @@
 // in Node. The cards' own words (headings, titles, buttons, spoken lines) come from the server
 // (server/alerts.js); this file only decides what the page does with them.
 
+import { forThisComputer } from './windows-words.js';
+
 /** Browser notifications in Settings: the word, how to fix it, and whether a click can ask. */
-export const NOTIFY_HELP = 'To turn them on: click the small icon at the left of the web address, then next to Notifications choose Allow. '
-  + 'If they still don’t appear, check Apple menu → System Settings → Notifications → Google Chrome.';
+export const NOTIFY_HELP = forThisComputer('To turn them on: click the small icon at the left of the web address, then next to Notifications choose Allow. '
+  + 'If they still don’t appear, check Apple menu → System Settings → Notifications → Google Chrome.');
 export function notificationStatus(permission) {
   if (permission === 'granted') return { word: 'Allowed', help: '', canAsk: false };
   if (permission === 'denied') return { word: 'Not allowed', help: NOTIFY_HELP, canAsk: false };
@@ -28,13 +30,18 @@ export function alertPlan({ silent }, { muted = false, inFront = true, permissio
   };
 }
 
+/** A question Jarvis brings up itself (the brief, tomorrow's meetings), by its alert key. */
+export const isQuestion = (key) => /^(brief|tomorrow)\|/.test(String(key));
+/** Chrome blocks sound on a freshly opened page. A question then waits this long for the first click or key press. */
+export const SOUND_WAIT_MS = 30 * 60 * 1000;
+
 /** The card's first line: "Reminder · 23:15 · Quiet hours · shown silently" when silent (alerts.html 13). */
 export function headingText(view) {
   return view.quiet && view.kind !== 'away' ? `${view.heading} · Quiet hours · shown silently` : view.heading;
 }
 
 /** The folded line for an older alert under the newest one (alerts.html 12). */
-export const foldedText = (view) => [view.heading, view.title].filter(Boolean).join(' · ');
+export const foldedText = (view) => [view.heading, view.title || (view.kind === 'away' && view.rows?.length ? `${view.rows.length} missed` : '')].filter(Boolean).join(' · ');
 
 /** The transcript note after a reminder tool ran (alerts.html 1): "Reminder set · Call Mum · today 16:00". */
 export function reminderNoteText(ev) {

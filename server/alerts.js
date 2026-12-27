@@ -3,7 +3,8 @@
 //
 // The page asks every few seconds (POST /api/alerts/poll). Each ask is also how the server knows the
 // window is open: a gap of more than AWAY_MS means Jarvis was closed (or the Mac asleep), and
-// whatever came due in the gap is listed silently as "While you were away" (AC-39).
+// whatever came due in the gap is listed silently as "While you were away" (AC-39). Only one thing is said out loud on
+// opening: the brief question, or the one about tomorrow (askOnOpening).
 //
 // Rules kept here, in code:
 //   - each alert is shown once; dismissed never returns, even after a restart; a snooze brings it
@@ -12,10 +13,12 @@
 //     each occurrence once, keyed by event id plus start, so a moved event alerts again (AC-41)
 //   - quiet hours (default 22:00 to 07:00, across midnight): alerts still show, silently (AC-42)
 //   - the morning brief is offered once a day, at its time or on the first open after it (AC-40)
+//   - tomorrow's meetings are brought up once an evening, only when there are some, with "is there anything you need?";
+//     Claude is told that it was asked, never what is in the calendar (tomorrowNote)
 // The words on the cards and what Jarvis says come from here, never from Claude (except the spoken
 // brief, which Claude writes in one reply, AC-40).
 //
-// Stored on this computer in data/reminders/alerts.json: keys, states and times only. Calendar text (titles,
+// Stored on this computer in business-data/reminders/alerts.json: keys, states and times only. Calendar text (titles,
 // places, guests) is never saved; it comes from the latest calendar read, kept in working memory.
 // The logs get kinds and counts only.
 
@@ -23,6 +26,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchEvents, findEmails, IMPORTANT_QUERY, IMPORTANT_MAX, markCalendar, markEmail, oneLine, dayName, clock, sameDay } from './tools/google.js';
 import { DEFAULT_VOICE_PER_1K_CHARS, DEFAULT_LISTEN_PER_MINUTE } from './prices.js';
+import { MAX_STEPS, MAX_MINUTES, MAX_DOLLARS, SCREEN_MODELS, DEFAULT_SCREEN_MODEL } from './screen/limits.js';
+import { SITE_DOLLARS, SITE_MINUTES, SITE_CHECK_DOLLARS } from './sites/limits.js';
+import { AGENT_DOLLARS, AGENT_MINUTES, AGENT_SEARCHES } from './agents/limits.js';
 import { warningSpoken, warningLine, monthKey } from './spend.js';
 import { writeJsonFile, reminderView, hhmm, alertLine, shownText, speakable, spokenTime, SNOOZE_MS, whenLabel } from './reminders.js';
 
@@ -30,23 +36,43 @@ const MINUTE = 60 * 1000;
 export const AWAY_MS = 3 * MINUTE;           // no ask from the page for this long: Jarvis was closed
 export const CALENDAR_EVERY_MS = 5 * MINUTE; // the calendar is read at most this often
 const CALENDAR_BEHIND_MS = 12 * 60 * MINUTE; // how far back a read looks (for "While you were away")
-const CALENDAR_AHEAD_MS = 3 * 60 * MINUTE;
+// How far ahead a read looks: at least to the end of today and 12 hours on, so the same read also
+// gives the HUD's Today panel and Day dial their meetings (plan C: no extra calendar call). Heads-ups
+// only use meetings that are about to start, so looking further ahead changes nothing for them.
+const CALENDAR_AHEAD_MS = 12 * 60 * MINUTE;
+const endOfToday = (ms) => { const d = new Date(ms); d.setHours(24, 0, 0, 0); return d.getTime(); };
 const KEEP_RECORDS_MS = 7 * 24 * 60 * MINUTE;
 const BRIEF_FRESH_MS = 10 * MINUTE;          // the brief's lists are read again after this long
 export const BRIEF_MAX_WORDS = 230;          // the spoken brief, cut at a sentence: under 90 seconds
 
-// ---------------------------------------------------------------- settings (data/settings.json)
+// ---------------------------------------------------------------- settings (business-data/settings.json)
 
 export const DEFAULT_SETTINGS = Object.freeze({
   briefTime: '08:00', headsUpMinutes: 10, quietFrom: '22:00', quietTo: '07:00',
+  // The evening heads-up about tomorrow's meetings: a time, or 'off'.
+  tomorrowTime: '18:00',
+  // After a question it brings up itself (the brief, tomorrow's meetings), listen a few seconds for the answer.
+  listenAfterAsk: true,
   // Step 4b: the monthly limit (Q3: $20 covering Claude and voice) and the voice prices, which
   // depend on the owner's plan (defaults and their source in server/prices.js).
   monthlyLimit: 20, voicePer1kChars: DEFAULT_VOICE_PER_1K_CHARS, listenPerMinute: DEFAULT_LISTEN_PER_MINUTE,
+  // Screen tasks (server/screen/agent.js): which model, and the limits for one task.
+  screenModel: DEFAULT_SCREEN_MODEL, screenDollars: MAX_DOLLARS, screenSteps: MAX_STEPS, screenMinutes: MAX_MINUTES,
+  // Website jobs (server/sites/jobs.js): the most one job may cost and the longest it may run.
+  siteDollars: SITE_DOLLARS, siteMinutes: SITE_MINUTES,
+  // "Check my site" (server/sites/check.js): the most one check may cost.
+  siteCheckDollars: SITE_CHECK_DOLLARS,
+  // Jarvis's own agents (server/agents/jobs.js): the most one job may cost, run for, and search.
+  agentDollars: AGENT_DOLLARS, agentMinutes: AGENT_MINUTES, agentSearches: AGENT_SEARCHES,
+  // General (plan C): meeting names and email senders on the main screen. Off: counts only.
+  hudHeadlines: true,
 });
 export const HEADS_UP_CHOICES = [5, 10, 15, 30];
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 // Money settings: [lowest, highest] allowed. The limit's range is the one in the design notes.
-export const MONEY_RANGES = { monthlyLimit: [1, 500], voicePer1kChars: [0, 5], listenPerMinute: [0, 1] };
+export const MONEY_RANGES = { monthlyLimit: [1, 500], voicePer1kChars: [0, 5], listenPerMinute: [0, 1], screenDollars: [0.1, 10], siteDollars: [0.5, 25], siteCheckDollars: [0.1, 5], agentDollars: [0.1, 5] };
+// Screen task, website job and agent limits in whole numbers: [lowest, highest].
+export const SCREEN_RANGES = { screenSteps: [5, 100], screenMinutes: [1, 30], siteMinutes: [5, 60], agentMinutes: [1, 30], agentSearches: [1, 100] };
 
 /** A money setting's value, or null when it isn't a number in its range. */
 function moneyValue(k, v) {
@@ -56,8 +82,16 @@ function moneyValue(k, v) {
   return Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 10000) / 10000 : null;
 }
 function validValue(k, v) {
+  if (k === 'tomorrowTime' && v === 'off') return v;
+  if (k === 'hudHeadlines' || k === 'listenAfterAsk') return typeof v === 'boolean' ? v : null;
   if (k === 'headsUpMinutes') return HEADS_UP_CHOICES.includes(Number(v)) ? Number(v) : null;
   if (k in MONEY_RANGES) return moneyValue(k, v);
+  if (k === 'screenModel') return SCREEN_MODELS.includes(v) ? v : null;
+  if (k in SCREEN_RANGES) {
+    const n = Number(v);
+    const [lo, hi] = SCREEN_RANGES[k];
+    return v !== '' && v !== null && typeof v !== 'boolean' && Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+  }
   return HHMM.test(String(v)) ? String(v) : null;
 }
 
@@ -129,10 +163,14 @@ const BRIEF_PLAY = /^(yes|yeah|yep|sure|ok|okay|go ahead|go on|play it|play|play
 const BRIEF_SHOW = /^(just show it|show it|show me|show me it|just show me)$/;
 const BRIEF_NO = /^(no|no thanks|no thank you|not now|dismiss|dismiss it|skip it|later)$/;
 
+// "No" to "is there anything you need?". Anything else is for Claude, who gets the meetings with it.
+const NOTHING_NEEDED = /^(no|nope|nah|not now|not right now|nothing|no thanks|no thank you|no that's all|that's all|(no )?(i'm|i am) (fine|good|all good|all set|ok|okay)|(no )?all good|(no )?nothing( (else|for now|right now|thanks))?)$/;
+
 /** Their words as an answer to the alert on top: 'dismiss', 'snooze', 'play', 'show' or null. */
 export function alertAnswer(text, kind) {
   const t = norm(text);
   if (!t) return null;
+  if (kind === 'tomorrow') return NOTHING_NEEDED.test(t) || DISMISS.test(t) ? 'dismiss' : null;
   if (kind === 'spend') return DISMISS.test(t) ? 'dismiss' : null;   // the 80% card has only OK
   if (kind === 'brief') {
     if (BRIEF_PLAY.test(t)) return 'play';
@@ -191,6 +229,31 @@ export function headsUpLine(ev, minutes) {
   return `Heads-up: ${speakable(ev.title)} ${when}${place}${people}.`;
 }
 
+/**
+ * "Just to let you know, you've got two meetings tomorrow: ... Is there anything you need for them?" From code, so it is
+ * free and always right about the times. Names the first three, and says when two overlap.
+ */
+export function tomorrowLine(list) {
+  const COUNT = ['', 'one', 'two', 'three', 'four', 'five'];
+  const one = (m) => {
+    const who = m.guests.slice(0, 2).map(firstName);
+    return `${speakable(m.title)} at ${spokenTime(m.start)}${who.length ? `, with ${who.join(' and ')}` : ''}`;
+  };
+  if (list.length === 1) {
+    const [m] = list;
+    const service = m.link ? videoService(m.link) : '';
+    const place = m.link ? `, on ${service === 'Video call' ? 'a video call' : service}` : m.location ? `, at ${m.location}` : '';
+    return `Just to let you know, tomorrow you’ve got ${one(m)}${place}. Is there anything you need for it?`;
+  }
+  // "Meetings" only when they are: a dentist appointment or an hour of paperwork is just something in the diary.
+  const what = list.every((m) => m.guests.length || m.link) ? 'meetings' : 'things in your calendar';
+  const names = list.slice(0, 3).map(one).join('; then ');
+  const clash = list.map((m, i) => [m, list[i + 1]]).find(([x, y]) => y && y.start < x.end);
+  return `Just to let you know, tomorrow you’ve got ${COUNT[list.length] || list.length} ${what}${list.length > 3 ? '. The first three are ' : ': '}${names}.`
+    + `${clash ? ` ${speakable(clash[0].title)} and ${speakable(clash[1].title)} overlap.` : ''} Is there anything you need for ${list.length === 2 ? 'either of them' : 'any of them'}?`;
+}
+const tomorrowRow = (m) => `${clock(new Date(m.start))}–${clock(new Date(m.end))} · ${m.title}${m.guests.length ? ` · ${withLine(m.guests)}` : ''}`;
+
 /** The calendar items Jarvis gives heads-ups for, from the existing reader (server/tools/google.js). */
 async function readMeetings(google, from, to) {
   const out = [];
@@ -202,7 +265,7 @@ async function readMeetings(google, from, to) {
   for (const e of events) {
     const item = byId.get(e.id);
     if (!e.id || e.allDay || e.declined || !item) continue;
-    out.push({ id: e.id, key: `${e.id}|${new Date(e.start).toISOString()}`, title: e.title, location: e.location, start: +e.start, end: +e.end, link: videoLink(item), guests: guestNames(item) });
+    out.push({ id: e.id, key: `${e.id}|${new Date(e.start).toISOString()}`, title: e.title, location: e.location, start: +e.start, end: +e.end, busy: e.blocks, link: videoLink(item), guests: guestNames(item) });
   }
   return out;
 }
@@ -271,6 +334,9 @@ const dayBounds = (ms) => { const d = new Date(ms); return [new Date(d.getFullYe
 
 const SNOOZE_BTN = ['Snooze 10 min', 'snooze'];
 const DISMISS_BTN = ['Dismiss', 'dismiss'];
+/** What "Help me prepare" says for the owner (also how tomorrowNote knows the button was pressed). */
+export const PREPARE_WORDS = 'Help me get ready for tomorrow’s meetings.';
+const ANSWER_MS = 15 * MINUTE;               // for this long, their next words may be the answer to "anything you need?"
 
 /**
  * @param root       data folder, or null (working memory only: the tests)
@@ -293,9 +359,13 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
   let meetings = [];               // the latest calendar read (working memory only)
   let calendarAt = -Infinity;      // when it was read
   let calendarProblem = null;      // 'login' | 'permission' | null
+  let calendarFailed = false;      // the last read failed for another reason (offline, gws missing, Google slow)
   let reading = null;
   let brief = null;                // { day, at, data, spoken } for today (working memory only)
   let briefBuilding = null;
+  let tomorrow = null;             // { day, at, list }: tomorrow's meetings, read once in the evening (working memory only)
+  let tomorrowTriedAt = -Infinity;
+  const tomorrowTold = new Set();  // conversations whose reply already came with them
 
   function persist() {
     const t = now();
@@ -306,6 +376,29 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
   const log = (entry) => logs?.event?.({ type: 'alert', ...entry });
 
   // ---- the calendar (read only, through the existing reader)
+  const isQuestion = (kind) => kind === 'brief' || kind === 'tomorrow';
+  const inMeeting = (t) => meetings.some((m) => m.start <= t && m.end > t && (m.guests.length || m.link));
+  /** May the page listen for the answer to this one? Only to a question, and not while the owner is in a meeting or call. */
+  function mayListen(rec, t, cfg, silent) {
+    return !silent && cfg.listenAfterAsk && isQuestion(rec.kind) && !inMeeting(t);
+  }
+  /**
+   * Never two questions at once: only the later one (tomorrow's meetings, in the evening) is said, and its card goes on top,
+   * so a spoken "yes" answers that one. When Jarvis has just been opened, that one question is said out loud although
+   * everything else stays silent; not in quiet hours, and not when the owner opened the Mac for a meeting.
+   */
+  function askOnOpening(announce, t, cfg, { away, quiet }) {
+    const questions = announce.filter((a) => isQuestion(state.records[a.key]?.kind));
+    const said = questions.pop();
+    if (!said) return;
+    for (const q of questions) { q.silent = true; delete q.listen; }
+    const rec = state.records[said.key];
+    rec.shownAt = t + 1;
+    if (!away || quiet || inMeeting(t)) return;
+    said.silent = false; rec.silent = false;
+    if (mayListen(rec, t, cfg, false)) said.listen = true;
+  }
+
   async function refreshCalendar({ force = false } = {}) {
     const t = now();
     if (!google || (!force && t - calendarAt < CALENDAR_EVERY_MS)) return;
@@ -313,13 +406,15 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
     reading = (async () => {
       const started = Date.now();
       try {
-        meetings = await readMeetings(google, new Date(t - CALENDAR_BEHIND_MS), new Date(t + CALENDAR_AHEAD_MS));
+        meetings = await readMeetings(google, new Date(t - CALENDAR_BEHIND_MS), new Date(Math.max(t + CALENDAR_AHEAD_MS, endOfToday(t))));
         calendarProblem = null;
+        calendarFailed = false;
         logs?.event?.({ type: 'alerts-calendar', events: meetings.length, ms: Date.now() - started });
       } catch (err) {
         // An expired login means no heads-ups (and the sign-in notice). Anything else (offline,
         // Google slow): keep the calendar read earlier, so heads-ups still come (alerts.html 15).
         if (err?.kind === 'google-login' || err?.kind === 'google-permission') { calendarProblem = err.kind === 'google-login' ? 'login' : 'permission'; meetings = []; }
+        else calendarFailed = true;
         logs?.event?.({ type: 'alerts-calendar', failed: err?.kind || 'error', ms: Date.now() - started });
       } finally {
         calendarAt = t;
@@ -399,6 +494,32 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
     }
     return { ...base, title: '', lines: [], brief: b ? briefSections(b) : null, spoken: brief?.spoken || null, buttons: [DISMISS_BTN, [brief?.spoken ? 'Hear it again' : 'Hear brief', 'play']] };
   }
+  function tomorrowCard(rec, t) {
+    const { list } = tomorrow;
+    const [, date] = dayBounds(t);
+    return {
+      key: rec.key, kind: 'tomorrow', silent: !!rec.silent, quiet: !!rec.quiet, heading: `Tomorrow · ${dayName(date)}`,
+      title: 'Anything you need for tomorrow?',
+      lines: [...list.slice(0, 5).map(tomorrowRow), ...(list.length > 5 ? [`and ${list.length - 5} more`] : [])],
+      buttons: [['Help me prepare', 'prepare', true], DISMISS_BTN], words: PREPARE_WORDS,
+      notify: { title: `Tomorrow: ${list.length} in your calendar`, body: `First at ${clock(new Date(list[0].start))} · Click to open Jarvis` },
+    };
+  }
+  /** Tomorrow's meetings, read from the calendar. False when it couldn't be read (tried again in a few minutes). */
+  async function readTomorrow(t) {
+    const [, from] = dayBounds(t);
+    const [, to] = dayBounds(+from);
+    tomorrowTriedAt = t;
+    try {
+      const list = (await readMeetings(google, from, to)).filter((m) => m.start >= +from && m.start < +to && (m.busy || m.guests.length || m.link))   // a note to self marked free isn't news
+       .sort((a, b) => a.start - b.start);
+      tomorrow = { day: localDay(t), at: t, list };
+      return true;
+    } catch (err) {
+      logs?.event?.({ type: 'alerts-calendar', failed: err?.kind || 'error', what: 'tomorrow' });
+      return false;
+    }
+  }
   /** The full brief on screen (alerts.html 8, 9), from code. */
   function briefSections(b) {
     if (!b.google && !b.events.length && !b.emails.length && !b.reminders.length && !(b.leads || []).length) {
@@ -458,6 +579,8 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
         if (m) out.push({ at: rec.shownAt, view: meetingCard(m, t, rec) });
       } else if (rec.kind === 'brief' && (rec.state === 'showing' || rec.state === 'open') && rec.day === localDay(t)) {
         out.push({ at: rec.shownAt, view: briefCard(rec, t) });
+      } else if (rec.kind === 'tomorrow' && rec.state === 'showing' && rec.day === localDay(t) && tomorrow?.day === rec.day && tomorrow.list.length) {
+        out.push({ at: rec.shownAt, view: tomorrowCard(rec, t) });
       } else if (rec.kind === 'spend' && rec.state === 'showing' && spend?.view().state === 'warning') {
         // (Past 100% the Paused notice says it instead; under 80% again, after a raised limit, it's old news.)
         out.push({ at: rec.shownAt, view: spendCard(rec) });
@@ -482,7 +605,11 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
     const announce = [];
     const missed = [];
     let changed = false;
-    const show = (rec, say, extra = {}) => { Object.assign(rec, { state: 'showing', shownAt: t, silent, quiet, announced: true }, extra); announce.push({ key: rec.key, say, silent, quiet }); changed = true; };
+    const show = (rec, say, extra = {}) => {
+      Object.assign(rec, { state: 'showing', shownAt: t, silent, quiet, announced: true }, extra);
+      announce.push({ key: rec.key, say, silent, quiet, ...(mayListen(rec, t, cfg, silent) ? { listen: true } : {}) });
+      changed = true;
+    };
 
     // Reminders (AC-37, AC-39)
     for (const r of reminders.all()) {
@@ -529,6 +656,21 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
       try { await briefData(t); } catch (err) { logs?.error('brief', err); }
     }
 
+    // Tomorrow's meetings: once an evening, and only when there are some.
+    const tomorrowKey = `tomorrow|${day}`;
+    const tomorrowRec = state.records[tomorrowKey];
+    if (google && cfg.tomorrowTime !== 'off' && t >= atToday(t, cfg.tomorrowTime) && (!tomorrowRec || (tomorrowRec.state === 'showing' && tomorrow?.day !== day))
+      && Math.abs(t - tomorrowTriedAt) >= CALENDAR_EVERY_MS) {
+      const read = await readTomorrow(t);
+      if (read && !state.records[tomorrowKey]) {
+        const rec = { key: tomorrowKey, kind: 'tomorrow', day, at: t, state: 'none' };
+        state.records[tomorrowKey] = rec;
+        changed = true;
+        if (tomorrow.list.length) { tomorrowTold.clear(); show(rec, tomorrowLine(tomorrow.list)); }
+        log({ kind: 'tomorrow', state: rec.state, meetings: tomorrow.list.length, silent });
+      }
+    }
+
     // The 80% spending warning (AC-45): once a month, on screen and out loud (silent in quiet hours).
     // The spend file remembers that it was given, so a restart never repeats it.
     if (spend?.takeWarning()) {
@@ -537,6 +679,8 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
       show(rec, warningSpoken(spend.view()));
       log({ kind: 'spend', state: 'shown', silent });
     }
+
+    askOnOpening(announce, t, cfg, { away, quiet });
 
     if (missed.length) {
       state.away = state.away ? { from: Math.min(state.away.from, since), to: t, keys: [...new Set([...state.away.keys, ...missed])] } : { from: since, to: t, keys: missed };
@@ -649,15 +793,37 @@ export function createAlerts({ root = null, reminders, settings, google, now = D
     return x.rec.state === 'showing' ? x.kind : null;
   }
 
+  /**
+   * For Claude, with the owner's next message after "is there anything you need?": that it was asked, so "yes, remind me
+   * an hour before the first one" makes sense. Never what is in the calendar: the message may be about something else, so
+   * Claude looks the meetings up itself only when the answer needs them. Once per conversation; null when nothing was asked.
+   */
+  function tomorrowNote(sessionId, text) {
+    const t = now();
+    const rec = state.records[`tomorrow|${localDay(t)}`];
+    if (!rec?.shownAt || !tomorrow?.list.length || tomorrow.day !== rec.day || tomorrowTold.has(sessionId)) return null;
+    if (text !== PREPARE_WORDS && (rec.state !== 'showing' || t - rec.shownAt > ANSWER_MS)) return null;
+    tomorrowTold.add(sessionId);
+    return `you have just told the owner what is in their calendar tomorrow (${tomorrow.list.length === 1 ? 'one thing' : `${tomorrow.list.length} things`}) and asked if they need anything for it. If this message is about something else, just answer that. `
+      + 'If it is about tomorrow, look at tomorrow with calendar_events first, then help like a good assistant: do what they ask, or offer the one or two things that fit best, such as finding the last emails with the people coming, a short prep note, or a reminder.';
+  }
+
   return {
-    poll, act, openBrief, showingKind, refreshCalendar,
+    poll, act, openBrief, tomorrowNote, showingKind, refreshCalendar,
     /** Delete everything (Privacy page): forget what was shown; the file is already gone. */
-    reset() { state.records = {}; state.away = null; brief = null; meetings = []; calendarAt = -Infinity; },
+    reset() { state.records = {}; state.away = null; brief = null; meetings = []; calendarAt = -Infinity; tomorrow = null; tomorrowTriedAt = -Infinity; tomorrowTold.clear(); },
     /** Test clock moved (test mode only): the jump is time Jarvis was open, not "away". */
     clockMoved(from) { if (state.lastSeenAt !== null && state.lastSeenAt >= from - AWAY_MS) state.lastSeenAt = now(); },
     /** The Reminders page and the reminder tools read reminders through this too. */
     reminderView: (r) => reminderView(r, now()),
     get calendarProblem() { return calendarProblem; },
+    /** For the HUD's Google light, from the regular heads-up read (never a read of its own). */
+    /** Today's timed meetings for the HUD (plan C): name, start, end and busy only, from the latest read. */
+    get headlineMeetings() { return meetings.map((m) => ({ title: m.title, start: m.start, end: m.end, busy: m.busy !== false })); },
+    get calendarState() {
+      if (calendarAt === -Infinity) return 'unknown';
+      return calendarProblem || (calendarFailed ? 'error' : 'ok');
+    },
   };
 }
 

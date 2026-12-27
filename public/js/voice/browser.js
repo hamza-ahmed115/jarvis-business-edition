@@ -219,7 +219,7 @@ export function createBrowserEar(lang = navigator.language || 'en-GB') {
       if (!text) return;
       // Everything since the last commit is reported as words so far, including what Chrome
       // calls "final": Chrome finalises on short thinking pauses, and that alone must never
-      // send his words (AC-56). The controller decides when his turn is over.
+      // send the owner's words (AC-56). The controller decides when the owner's turn is over.
       handlers.interim?.(text);
     };
     r.onerror = (e) => {
@@ -257,7 +257,7 @@ export function createBrowserEar(lang = navigator.language || 'en-GB') {
     /**
      * Forget everything heard so far; the next words start a new utterance. If Chrome is still
      * working on a result, its remaining words must never arrive later as a new message
-     * (BUG-14), but his next words mustn't be lost inside that result either: so that
+     * (BUG-14), but the owner's next words mustn't be lost inside that result either: so that
      * recognizer is retired and a fresh one takes over as soon as it has stopped.
      */
     commit() {

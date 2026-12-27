@@ -16,7 +16,7 @@ export function setupSteps(status, local) {
   else if (v.status === 'ok') { voiceWord = 'Done'; voiceDone = true; }
   else {
     voiceWord = { invalid: 'Didn’t work', 'bad-voice': 'Voice not found', unreachable: 'Couldn’t check' }[v.status] || 'Didn’t work';
-    voiceDone = !!local.voiceAck;   // he chose to carry on with the built-in voice
+    voiceDone = !!local.voiceAck;   // The owner chose to carry on with the built-in voice
   }
 
   const micDone = local.mic === 'granted' || !!local.micSkipped;

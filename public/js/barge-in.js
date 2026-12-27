@@ -22,8 +22,12 @@ export const BARGE_IN = {
 const FILLERS = new Set(['uh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'oh', 'mm', 'mmm', 'hmm', 'mhm', 'uh-huh', 'uhhuh', 'huh', 'yeah', 'yep', 'yup', 'ok', 'okay', 'right', 'sure', 'aha']);
 const STOP_WORDS = ['stop', 'wait', 'hang on', 'hold on', 'jarvis', 'sorry'];
 
+// One spelling for each "okay" the recogniser may write ("OK", "O.K.", "okay"), so Jarvis's own
+// "Okay?" coming back is matched however it is spelled (BUG-76).
+const OKAY_FAMILY = new Set(['ok', 'okay', 'okey', 'okie', 'k', 'kay']);
 function words(text) {
-  return normalise(text).replace(/'/g, '').split(' ').filter(Boolean);
+  return normalise(text).replace(/'/g, '').replace(/\bo k\b/g, 'okay').replace(/\ball right\b/g, 'alright')
+    .split(' ').filter(Boolean).map((w) => (OKAY_FAMILY.has(w) ? 'okay' : w));
 }
 
 // Little words that appear in almost any sentence, so they say nothing about who spoke.

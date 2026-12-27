@@ -6,13 +6,13 @@
 // ElevenLabs and Deepgram are refused, and the free voice and Chrome's listening take over.
 // "Continue this month anyway" lifts that until the month ends, and is recorded with its time.
 //
-// Stored on this computer in data/spend/YYYY-MM.json, one file per month, so a new month starts at $0
+// Stored on this computer in business-data/spend/YYYY-MM.json, one file per month, so a new month starts at $0
 // by itself. Counts and amounts only: never any words.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeJsonFile } from './reminders.js';
-import { claudeCost, voiceCost, listenCost, DEFAULT_VOICE_PER_1K_CHARS, DEFAULT_LISTEN_PER_MINUTE, VOICE_PRICES_CHECKED } from './prices.js';
+import { claudeCost, voiceCost, listenCost, webSearchCost, DEFAULT_VOICE_PER_1K_CHARS, DEFAULT_LISTEN_PER_MINUTE, VOICE_PRICES_CHECKED } from './prices.js';
 
 export const WARN_AT = 0.8;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -38,7 +38,7 @@ export function dollars(n) {
   return Number.isInteger(v) ? `$${v}` : `$${v.toFixed(2)}`;
 }
 
-const emptyMonth = (month) => ({ month, claude: {}, voiceChars: 0, listenSeconds: 0, warnedAt: null, override: null, testDollars: 0 });
+const emptyMonth = (month) => ({ month, claude: {}, webSearches: 0, voiceChars: 0, listenSeconds: 0, warnedAt: null, override: null, testDollars: 0 });
 const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
 /** A month file as read from disk: only known fields, numbers only. */
@@ -49,6 +49,7 @@ function cleanMonth(raw, month) {
     if (!/^[\w.-]{1,60}$/.test(model) || !c || typeof c !== 'object') continue;
     out.claude[model] = { input: num(c.input), cacheRead: num(c.cacheRead), cacheWrite: num(c.cacheWrite), output: num(c.output), calls: num(c.calls), dollars: num(c.dollars) };
   }
+  out.webSearches = num(raw.webSearches);
   out.voiceChars = num(raw.voiceChars);
   out.listenSeconds = num(raw.listenSeconds);
   out.warnedAt = typeof raw.warnedAt === 'string' ? raw.warnedAt : null;
@@ -58,7 +59,7 @@ function cleanMonth(raw, month) {
 }
 
 /**
- * @param root      data folder (data/ or data/test-mode/), or null to keep everything in memory (tests)
+ * @param root      data folder (business-data/ or business-data/test-mode/), or null to keep everything in memory (tests)
  * @param settings  the settings store (server/alerts.js): monthlyLimit, voicePer1kChars, listenPerMinute
  * @param now       () => ms (the test clock in test mode)
  * @param safetyCap the most Claude calls one reply may make (server/brain.js), shown in Settings
@@ -87,7 +88,8 @@ export function createSpendMeter({ root = null, settings, now = Date.now, logs =
   function totals() {
     const s = current();
     const cfg = settings.get();
-    const claude = Object.values(s.claude).reduce((sum, c) => sum + c.dollars, 0) + s.testDollars;
+    // Web searches are billed by Anthropic with the Claude use, so they count in the Claude part.
+    const claude = Object.values(s.claude).reduce((sum, c) => sum + c.dollars, 0) + webSearchCost(s.webSearches) + s.testDollars;
     const voice = voiceCost(s.voiceChars, cfg.voicePer1kChars) + listenCost(s.listenSeconds, cfg.listenPerMinute);
     const total = claude + voice;
     const limit = cfg.monthlyLimit;
@@ -114,6 +116,25 @@ export function createSpendMeter({ root = null, settings, now = Date.now, logs =
       c.dollars += claudeCost(id, usage);
       save();
     },
+    /**
+     * Claude use whose cost was already worked out by someone else: a website job's Agent SDK reports
+     * its own estimate per model (server/sites/jobs.js). Counted as one call, at the reported dollars.
+     */
+    addClaudeReported(model, { input = 0, output = 0, cacheRead = 0, cacheWrite = 0, dollars = 0 } = {}) {
+      if (!num(dollars) && !num(input) && !num(output)) return;
+      const s = current();
+      const id = String(model || 'unknown').slice(0, 60).replace(/[^\w.-]/g, '_');
+      const c = s.claude[id] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0, dollars: 0 };
+      c.input += num(input);
+      c.cacheRead += num(cacheRead);
+      c.cacheWrite += num(cacheWrite);
+      c.output += num(output);
+      c.calls += 1;
+      c.dollars += num(dollars);
+      save();
+    },
+    /** Web searches an agent made (server/agents/): $10 per 1,000, counted with the Claude use. */
+    addWebSearches(n) { if (num(n)) { current().webSearches += Math.round(n); save(); } },
     /** Characters sent to ElevenLabs to be spoken. */
     addVoiceChars(n) { if (num(n)) { current().voiceChars += Math.round(n); save(); } },
     /** Seconds of audio streamed to Deepgram. */

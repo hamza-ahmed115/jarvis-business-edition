@@ -3,7 +3,8 @@
 // the very next reply. Opened from "Memory" in the controls bar; Esc or Close goes back.
 // Wording comes from docs/design-notes.md (Memory) and the wireframe.
 
-import { dayLabel, BLOCKED_MEMORY_TEXT } from './memory-notes.js';
+import { dayLabel, BLOCKED_MEMORY_TEXT, FILE_ACCEPT, MAX_FILE_MB, fileProblemText, fileMetaText, fileWarningText } from './memory-notes.js';
+import { forThisComputer } from './windows-words.js';
 
 const GROUPS = ['About you', 'Preferences', 'Projects', 'People', 'Other'];
 const UNDO_MS = 10000;
@@ -53,8 +54,10 @@ function conversationMeta(c) {
  * @param api    memoryApi from api.js
  * @param onClose() called after the page closes
  */
-export function createMemoryPage({ root, api, onClose = () => {} }) {
+export function createMemoryPage({ root, api, files = null, onClose = () => {} }) {
   let data = { facts: [], conversations: [] };
+  let fileList = [];
+  let adding = [];           // files being read right now: [{ name }]
   let tab = 'facts';
   let query = '';
   let searchTimer = null;
@@ -71,7 +74,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
   const head = el('div', 'mhead');
   const title = el('h1', '', 'Memory'); title.id = 'memTitle';
   head.append(title, el('span', 'spacer'), button('Close', 'iconbtn', () => close()));
-  const lead = el('p', 'lead', 'What Jarvis remembers about you. Stored only on this Mac.');
+  const lead = el('p', 'lead', forThisComputer('What Jarvis remembers about you. Stored only on this Mac.'));
   const search = el('input', 'msearch');
   search.type = 'search'; search.placeholder = 'Search memory…'; search.setAttribute('aria-label', 'Search memory');
   search.addEventListener('input', () => {
@@ -81,12 +84,27 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
   const tabs = el('div', 'mtabs'); tabs.setAttribute('role', 'tablist');
   const tabFacts = button('', 'mtab', () => { tab = 'facts'; viewing = null; render(); });
   const tabConvs = button('', 'mtab', () => { tab = 'conversations'; viewing = null; render(); });
+  const tabFiles = button('', 'mtab', () => { tab = 'files'; viewing = null; render(); });
   tabs.append(tabFacts, tabConvs);
+  if (files) tabs.append(tabFiles);
+  // Adding files: a hidden file picker behind the "Add files…" button, or drag and drop.
+  const picker = el('input');
+  picker.type = 'file'; picker.multiple = true; picker.accept = FILE_ACCEPT; picker.hidden = true;
+  picker.addEventListener('change', () => { addFiles([...picker.files]); picker.value = ''; });
+  sheet.appendChild(picker);
+  sheet.addEventListener('dragover', (e) => { if (tab !== 'files' || !e.dataTransfer?.types?.includes('Files')) return; e.preventDefault(); sheet.classList.add('dropping'); });
+  sheet.addEventListener('dragleave', (e) => { if (e.target === sheet || !sheet.contains(e.relatedTarget)) sheet.classList.remove('dropping'); });
+  sheet.addEventListener('drop', (e) => {
+    sheet.classList.remove('dropping');
+    if (tab !== 'files' || !e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    addFiles([...e.dataTransfer.files]);
+  });
   const content = el('div', 'mcontent');
   content.setAttribute('aria-live', 'polite');
   const danger = el('div', 'danger-zone');
   const dz = el('div');
-  dz.append(el('b', '', 'Delete all memory'), el('div', 'small dim', 'Removes everything above and every past conversation from this Mac.'));
+  dz.append(el('b', '', 'Delete all memory'), el('div', 'small dim', forThisComputer('Removes everything above and every past conversation from this Mac.')));
   danger.append(dz, button('Delete all memory…', 'btn dangerq', () => confirmDeleteAll()));
   const toasts = el('div', 'mtoasts'); toasts.setAttribute('role', 'status');
   sheet.append(head, lead, search, tabs, content, danger, toasts);
@@ -113,6 +131,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
     if (asked !== requestNo) return;          // a newer search has started: only the latest shows
     if (out.error) { content.textContent = ''; content.appendChild(el('p', 'err', 'I couldn’t open my memory just now. Try again in a moment.')); return; }
     data = { facts: out.facts || [], conversations: out.conversations || [] };
+    if (files) { const f = await files.list(); if (!f.error) fileList = f.files || []; }
     showNotice(out.notice);
     render();
   }
@@ -146,16 +165,19 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
   function render() {
     tabFacts.textContent = `Things I remember (${data.facts.length})`;
     tabConvs.textContent = `Past conversations (${data.conversations.length})`;
-    for (const [b, name] of [[tabFacts, 'facts'], [tabConvs, 'conversations']]) {
+    tabFiles.textContent = `Files (${fileList.length})`;
+    for (const [b, name] of [[tabFacts, 'facts'], [tabConvs, 'conversations'], [tabFiles, 'files']]) {
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(tab === name && !query));
     }
     tabs.hidden = !!query;
-    danger.hidden = !!query || !!viewing;
+    // The memory search and "Delete all memory" are about facts and conversations, not files.
+    search.hidden = tab === 'files' && !query;
+    danger.hidden = !!query || !!viewing || tab === 'files';
     content.textContent = '';
     if (viewing) { renderConversation(viewing); return; }
     if (query) { renderSearch(); return; }
-    if (tab === 'facts') renderFacts(); else renderConversations();
+    if (tab === 'facts') renderFacts(); else if (tab === 'files') renderFiles(); else renderConversations();
   }
 
   function renderFacts() {
@@ -228,6 +250,75 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
     return wrap;
   }
 
+  // ---------------------------------------------------------------- files
+  function renderFiles() {
+    const drop = el('div', 'mdrop');
+    const words = el('div', 'grow');
+    words.append(el('b', '', 'Add files for Jarvis to look things up in'),
+      el('div', 'small dim', forThisComputer('PDF, Word, PowerPoint, Excel, CSV or text, up to 30 MB each. Drag them here, or click Add files. They stay on this Mac; Jarvis looks inside only when a question needs them, and reads just the parts it needs.')));
+    const addBtn = button('Add files…', 'btn primary', () => picker.click());
+    drop.append(words, addBtn);
+    content.appendChild(drop);
+    if (!fileList.length && !adding.length) {
+      const e = el('div', 'mempty');
+      e.append(el('h3', '', 'No files yet'), el('div', '', 'Add a price list, a contract or a slide deck, then ask me about it, like “what’s the notice period in my supplier contract?”.'));
+      content.appendChild(e);
+      return;
+    }
+    const list = el('div', 'mlist');
+    for (const a of adding) {
+      const row = el('div', 'mrow');
+      const g = el('div', 'grow');
+      g.append(el('span', '', a.name), el('div', 'meta', 'Reading…'));
+      row.appendChild(g);
+      list.appendChild(row);
+    }
+    for (const f of fileList) {
+      const row = el('div', 'mrow');
+      row.dataset.file = f.id;
+      const g = el('div', 'grow');
+      g.append(el('span', '', f.name), el('div', 'meta', fileMetaText(f)));
+      const warn = fileWarningText(f);
+      if (warn) g.appendChild(el('div', 'meta warn', warn));
+      row.append(g, button('Remove', 'btn xs', () => confirmRemoveFile(f)));
+      list.appendChild(row);
+    }
+    content.appendChild(list);
+  }
+
+  /** One at a time, so a big file doesn't hold up the page; each shows "Reading…" until done. */
+  async function addFiles(list) {
+    if (!files || !list.length) return;
+    const fresh = list.filter((f) => !adding.some((a) => a.name === f.name));
+    adding.push(...fresh.map((f) => ({ name: f.name })));
+    render();
+    const added = []; const problems = [];
+    for (const f of fresh) {
+      const out = f.size > MAX_FILE_MB * 1048576 ? { ok: false, kind: 'too-big' } : await files.add(f);
+      adding = adding.filter((a) => a.name !== f.name);
+      if (out.ok) added.push(out.file?.name || f.name);
+      else problems.push(fileProblemText(f.name, out.kind, out.advice));
+      const l = await files.list();
+      if (!l.error) fileList = l.files || [];
+      if (tab === 'files' && !root.hidden) render();
+    }
+    if (problems.length) toast(problems.join(' '), { ms: 12000 });
+    else if (added.length) toast(added.length === 1 ? `Added “${added[0]}”. Ask me about it any time.` : `Added ${added.length} files. Ask me about them any time.`);
+  }
+
+  function confirmRemoveFile(f) {
+    const body = el('div', 'dim', `Jarvis’s copy of “${f.name}” and everything it read from it are deleted from ${forThisComputer('this Mac')}, and Jarvis won’t use it again. Your own copy of the file isn’t touched.`);
+    showDialog('Remove this file?', [body], 'Remove file', async () => {
+      const out = await files.remove(f.id);
+      if (out.error && out.error !== 'missing') { toast('I couldn’t remove that file just now. Try again in a moment.'); return; }
+      const l = await files.list();
+      if (!l.error) fileList = l.files || [];
+      render();
+      toast(`Removed “${f.name}”.`);
+      (content.querySelector('.mrow button') || content.querySelector('.mdrop button'))?.focus();
+    });
+  }
+
   /** Deleted at once, with Undo for 10 seconds (memory.html 6). */
   async function deleteFact(f) {
     const out = await api.remove(f.id);
@@ -245,7 +336,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
   function renderConversations() {
     if (!data.conversations.length) {
       const e = el('div', 'mempty');
-      e.append(el('h3', '', 'No past conversations yet'), el('div', '', 'Conversations are kept here on this Mac until you delete them.'));
+      e.append(el('h3', '', 'No past conversations yet'), el('div', '', forThisComputer('Conversations are kept here on this Mac until you delete them.')));
       content.appendChild(e);
       return;
     }
@@ -318,7 +409,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
   async function confirmDeleteConversation(c) {
     const full = c.turns ? c : await api.conversation(c.id);
     const learned = full.learned || 0;
-    const body = el('div', 'dim', `“${c.title}” from ${dayLabel(c.startedAt)} will be removed from this Mac and Jarvis won’t use it again. Things Jarvis learned from it stay in memory unless you delete them too.`);
+    const body = el('div', 'dim', `“${c.title}” from ${dayLabel(c.startedAt)} will be removed from ${forThisComputer('this Mac')} and Jarvis won’t use it again. Things Jarvis learned from it stay in memory unless you delete them too.`);
     let box = null;
     const extra = [];
     if (learned) {
@@ -338,7 +429,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
 
   /** Delete all memory (memory.html 9): the red button waits until "delete" is typed. */
   function confirmDeleteAll() {
-    const body = el('div', 'dim', `This removes ${data.facts.length} memory item${data.facts.length === 1 ? '' : 's'} and ${data.conversations.length} past conversation${data.conversations.length === 1 ? '' : 's'} from this Mac. Reminders, settings and the Activity page stay. This can’t be undone.`);
+    const body = el('div', 'dim', `This removes ${data.facts.length} memory item${data.facts.length === 1 ? '' : 's'} and ${data.conversations.length} past conversation${data.conversations.length === 1 ? '' : 's'} from ${forThisComputer('this Mac')}. Reminders, settings and the Activity page stay. This can’t be undone.`);
     const label = el('div', 'small');
     label.append('Type ', el('b', '', 'delete'), ' to confirm');
     const input = el('input', 'mfield');
@@ -389,7 +480,7 @@ export function createMemoryPage({ root, api, onClose = () => {} }) {
     return t;
   }
   function failed(kind) {
-    toast(kind === 'save' ? 'I couldn’t save that to memory. Your Mac may be low on space.'
+    toast(kind === 'save' ? forThisComputer('I couldn’t save that to memory. Your Mac may be low on space.')
       : kind === 'missing' ? 'That’s already gone.'
       : 'I couldn’t change my memory just now. Try again in a moment.');
     refresh();

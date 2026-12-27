@@ -6,7 +6,7 @@
 //   mic    echo-cancelled microphone level:   start() -> Promise, stop(), level()
 //   ear    speech to text:                    start(), stop(), commit(), setHandlers({ interim, final, error, switched })
 //          ear.decidesEndOfTurn: true for natural listening (Deepgram Flux), whose "final" marks
-//          the end of his turn; Chrome's ear leaves that to the timing below (AC-56).
+//          the end of the owner's turn; Chrome's ear leaves that to the timing below (AC-56).
 //   mouth  text to speech:                    speak(text) -> id, stop() -> { id, chars }, setHandlers({ start, end, error }),
 //                                             echoCancelled (true if its sound goes through Chrome)
 //
@@ -25,29 +25,42 @@
 
 import { cleanForSpeech, createSentenceSplitter, spokenPart, isEndPhrase, endOfTurnWait, turnShape } from './speech-text.js';
 import { createBargeIn, isEchoAfterSpeech, isEchoTail, isOneWordEcho, BARGE_IN } from './barge-in.js';
+import { classifyAnswer } from './answer-words.js';
 
 export const TIMING = {
   thinkSilenceMs: 450,   // AC-13: show Thinking within half a second of the owner stopping
-  // End of the owner's turn (AC-56): how long recognition must add nothing before his words are
+  // End of the owner's turn (AC-56): how long recognition must add nothing before the owner's words are
   // sent, chosen from the words so far (turnShape in speech-text.js). Chrome's own "final"
   // signal no longer sends anything: it fires on short thinking pauses too.
   endpointMs: 650,            // a complete question or statement: answer quickly (AC-3, "about 0.7 s")
   endpointUnsureMs: 1200,     // one or two words, or hard to tell
-  endpointUnfinishedMs: 2500, // trails off on "and", "so", "um", "what's the…": let him think
-  // Chrome's words lag his voice by up to a second, so a wait counted from the last word can run
-  // out while he is already saying the next one (the owner's run 3: sent with his voice still on the
+  endpointUnfinishedMs: 2500, // trails off on "and", "so", "um", "what's the…": let the owner think
+  // Chrome's words lag the owner's voice by up to a second, so a wait counted from the last word can run
+  // out while the owner is already saying the next one (the owner's run 3: sent with the owner's voice still on the
   // mic). The words are only sent once the mic has also been quiet this long...
   endpointQuietMs: 650,
-  // ...but steady sound with no new words for this long is noise, not him: send anyway.
+  // ...but steady sound with no new words for this long is noise, not the owner: send anyway.
   endpointHoldMaxMs: 2500,
   slowMs: 10000,         // AC-53: "This is taking longer than usual"
   giveUpMs: 30000,       // AC-53: stop waiting
   problemMs: 5000,       // "Something went wrong" returns to normal after 5 seconds
   mutedHoldMs: 1200,     // muted replies: a soft Speaking movement, briefly (AC-10)
   echoWindowMs: 1500,    // words that echo Jarvis's last words this soon after are ignored (AC-8)
+  // A screen task's question (premium voice): words that are how the question ended ("Okay?")
+  // beginning this soon after it finished playing are its echo, not the owner's answer. Short, because a
+  // real "okay" comes quickly too; words begun while it played never count anyway.
+  answerEchoMs: 800,
+  // BUG-77: for this long after the owner's answer was taken, another bare yes ("okay… go ahead") is part
+  // of the same answer, not a new turn (a new turn would stop the task the owner just approved).
+  afterAnswerMs: 4000,
   // AC-57 (premium voice): sound on the mic while Jarvis speaks only lowers its voice; it stops
   // only for words that are clearly the owner's. Back to full volume after this long without more sound.
   duckHoldMs: 1300,
+  // Jarvis brought something up and asked ("Is there anything you need for it?"): it listens this long for the
+  // answer, then stops by itself. A sound on the mic (the owner starting to talk) holds it open a little longer, but
+  // with no words it always ends at the longest time, so a noisy room can't keep the microphone on.
+  answerWindowMs: 8000,
+  answerWindowMaxMs: 15000,
 };
 
 // One question may be sent to Claude at most this many times when the owner keeps adding words
@@ -92,7 +105,20 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
   // Alert lines (a reminder, a meeting heads-up) wait here for a quiet moment: never over Jarvis's
   // own reply (it finishes first) and never while the owner is talking (alerts.html 2, 12). They are
   // Jarvis's own short lines: never in the record, and covered by the same echo handling.
-  const announcements = [];
+  const announcements = [];    // { text, listen }: listen = open the mic for the answer once it has been said
+  const asking = new Set();    // mouth ids of lines whose answer Jarvis listens for
+  // Jarvis opened the microphone itself after asking: 'asked' (nothing said yet) or 'answered'. It then closes after a
+  // short silence. null: the owner opened it, and silence never ends that (AC-2).
+  let selfOpened = null;
+  let silentSince = null;      // when the silence being counted began
+  let settled = false;         // the question is dealt with ("no, I'm fine"): stop listening after this reply
+  // A screen task's question ("I'm about to …. Okay?", docs/browser-control-plan.md): while it waits,
+  // The owner's next words or typed message are its answer, not a new turn, and they don't stop the task.
+  // Listening for it starts only when Jarvis has finished saying everything queued (the question
+  // included); words heard while Jarvis is talking, or begun before then, are ignored for it.
+  let question = null;         // { id, spoken, onAnswer, armed, armedAt, paused }
+  let liveStartedAt = null;    // when the words now being heard began
+  let answeredAt = -Infinity;  // when the owner's last answer to a question was taken (BUG-77)
 
   function setState(name, sub) {
     state = name;
@@ -100,6 +126,72 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
   }
   function clear(name) { if (timers[name]) { clock.clearTimeout(timers[name]); timers[name] = null; } }
   function later(name, ms, fn) { clear(name); timers[name] = clock.setTimeout(() => { timers[name] = null; fn(); }, ms); }
+
+  // ---------------------------------------------------------------- a screen task's question
+  /** Jarvis has a sound queued or playing (a reply's `sounding` stays on for the whole reply). */
+  function voiceBusy() { return !!speakingNow || sounds.size > 0; }
+
+  /** Start taking the owner's answer once everything Jarvis queued, the question included, has been said. */
+  function armQuestion() {
+    const q = question;
+    if (!q || q.armed || q.paused || voiceBusy()) return;
+    const r = current;
+    if (r && r.voice && r.doneIdx < r.sentences.length - 1) return;   // still to be said
+    q.armed = true;
+    q.armedAt = clock.now();
+    clear('endpoint');
+    ear.commit();                                   // nothing heard before now counts
+    liveText = ''; liveStartedAt = null; ui.liveUser(null);
+    if (inConversation && !offline) setState('listening');
+  }
+
+  /** Words for the question: false if they are not the owner's answer (yet), so they are dropped. */
+  function takeAsAnswer(text, info) {
+    const q = question;
+    // Not listening yet, Jarvis talking, or (natural listening) words that carry on a turn which began
+    // before the question finished playing: whatever the words, never the owner's answer (BUG-76, by time).
+    const lagging = talkOver && info?.continues && !liveText;
+    if (!q.armed || voiceBusy() || lagging) {
+      clear('endpoint'); ear.commit();
+      if (liveText) { liveText = ''; ui.liveUser(null); }
+      liveStartedAt = null;
+      return false;
+    }
+    if (!liveText) liveStartedAt = clock.now();
+    liveText = text;
+    wordsAt = clock.now();
+    ui.liveUser(text);
+    return true;
+  }
+
+  /** The owner's finished words while a question waits. */
+  function answerHeard(said) {
+    const q = question;
+    const startedAt = liveStartedAt;
+    liveStartedAt = null;
+    if (!q.armed || startedAt == null || startedAt < q.armedAt) { ui.liveUser(null); return; }
+    // Premium voice: Jarvis's own question coming back through the speakers just after it finished.
+    // Decided by time, not spelling (BUG-76): in that moment any yes is taken as the echo of its
+    // "Okay?" (the owner says it again), and so is a run of the question's own words.
+    if (talkOver && startedAt - q.armedAt < timing.answerEchoMs
+      && (classifyAnswer(said) === 'approve' || isOneWordEcho(said, q.spoken) || isEchoAfterSpeech(said, q.spoken))) { ui.liveUser(null); return; }
+    ui.userLine(said);
+    sendAnswer(said, 'voice');
+  }
+
+  function sendAnswer(text, how) {
+    const q = question;
+    answeredAt = clock.now();
+    q.armed = false;
+    q.paused = true;                                // until Jarvis asks again or the question ends
+    if (current) setState('thinking');
+    q.onAnswer(text, how);
+  }
+
+  /** BUG-77: a bare yes just after the owner's answer was taken repeats it; it is not a new turn. A no still is. */
+  function repeatsAnswer(text) {
+    return clock.now() - answeredAt < timing.afterAnswerMs && classifyAnswer(text) === 'approve';
+  }
 
   // ---------------------------------------------------------------- listening
   /**
@@ -134,6 +226,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     sounds.clear();
     speakingNow = null;
     localLines.clear();
+    asking.clear();
     syncEar();
     return stopped;
   }
@@ -146,14 +239,37 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     // AC-2: silence never ends the conversation; only an end phrase, End/Esc or closing does.
   }
 
-  async function startConversation() {
+  /** Jarvis has asked something it brought up itself: listen for the answer, for a few seconds (setting "Listen after asking"). */
+  async function openForAnswer() {
+    const free = () => !offline && !inConversation && !starting && !current && !announcements.length;
+    if (!free()) return;
+    // Never a permission pop-up out of nowhere, and never while Jarvis isn't on screen (mic.js).
+    if (mic.mayOpenItself && !(await mic.mayOpenItself())) return;
+    if (!free()) return;
+    selfOpened = 'asked';
+    await startConversation({ byItself: true });
+    if (!inConversation) selfOpened = null;
+  }
+
+  /** Jarvis opened the mic itself and the owner has been silent long enough: stop listening, without a word. */
+  function closeIfSilent(now) {
+    if (current || liveText || question || sounds.size || state === 'thinking') { silentSince = null; return false; }
+    if (silentSince == null) { silentSince = now; return false; }
+    const waited = now - silentSince;
+    const sound = heardVoice && now - lastVoiceAt < 1500;      // words can lag the voice by about a second
+    if (waited < timing.answerWindowMs || (sound && waited < timing.answerWindowMaxMs)) return false;
+    endConversation('silence');
+    return true;
+  }
+
+  async function startConversation({ byItself = false } = {}) {
     // A second click while the microphone is still opening must not open it again (BUG-1).
     if (offline || inConversation || starting) return;
     starting = true;
     try {
       await mic.start();
     } catch (err) {
-      ui.banner(err && err.kind === 'no-mic' ? 'no-mic' : 'mic-blocked'); // AC-51: typing still works
+      if (!byItself) ui.banner(err && err.kind === 'no-mic' ? 'no-mic' : 'mic-blocked'); // AC-51: typing still works
       return;
     } finally {
       starting = false;
@@ -163,7 +279,8 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     inConversation = true;
     brain.warm?.();
     syncEar();
-    if (current) setState(state); else listen();
+    silentSince = null;
+    if (current) setState(state); else listen(selfOpened ? 'I’m listening for your answer' : undefined);
   }
 
   /** End the conversation (Esc, End button, "that's all", going offline, an error). */
@@ -172,6 +289,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     clear('endpoint');
     const was = inConversation;
     inConversation = false;
+    selfOpened = null; settled = false;
     liveText = '';
     ownAtFirstHeard = null;
     dropHeldBack();
@@ -192,6 +310,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
    * Returns true (and stops Jarvis) only if it is the owner.
    */
   function ownerOverJarvis(text) {
+    if (repeatsAnswer(text)) return false;
     if (!bargeIn.onWords(text)) return false;
     brain.event?.('stop-by-words');                 // logged (no text) to see what stops Jarvis
     if (current && current.voice && current.sounding) interrupt();
@@ -238,24 +357,28 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
 
   function onInterim(text, info) {
     if (!inConversation || !earOn) return;          // anything from a stopped recognizer is dropped
+    if (question) {
+      if (takeAsAnswer(text, info) && !ear.decidesEndOfTurn) armEndpoint(text);
+      return;
+    }
     if (isLaggingEcho(text, info)) { dropLaggingEcho(); return; }
     if (jarvisTalking()) {
       // AC-57 with natural listening: words while Jarvis talks first only lower its voice...
       if (talkOver && ear.decidesEndOfTurn) duck();
-      if (!ownerOverJarvis(text)) return;           // ...it stops only if they are clearly his
+      if (!ownerOverJarvis(text)) return;           // ...it stops only if they are clearly the owner's
     }
     if (!liveText) {
-      brain.warm?.();                               // he has started talking: get connections ready
+      brain.warm?.();                               // The owner has started talking: get connections ready
       ownAtFirstHeard = ownRecentWords();
     }
     liveText = text;
     wordsAt = clock.now();
     ui.liveUser(text);
     if (state === 'thinking' && !current) setState('listening');
-    if (!ear.decidesEndOfTurn) armEndpoint(text);   // natural listening says when he's done
+    if (!ear.decidesEndOfTurn) armEndpoint(text);   // natural listening says when the owner is done
   }
 
-  /** Chrome's listening: guess the end of his turn from his words and the mic (AC-56). */
+  /** Chrome's listening: guess the end of the owner\'s turn from the owner\'s words and the mic (AC-56). */
   function armEndpoint(text) {
     const wait = endOfTurnWait(text, { completeMs: timing.endpointMs, unsureMs: timing.endpointUnsureMs, unfinishedMs: timing.endpointUnfinishedMs });
     later('endpoint', wait, () => endOfWords(wait));
@@ -263,7 +386,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
 
   /**
    * The words have been still for long enough (AC-56). Send them only if the microphone is
-   * quiet too: while it still hears him, his next words just haven't come through yet.
+   * quiet too: while it still hears the owner, the owner's next words just haven't come through yet.
    */
   function endOfWords(wait) {
     const now = clock.now();
@@ -283,6 +406,10 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
    */
   function onFinal(text, info) {
     if (!inConversation || !earOn) return;
+    if (question) {
+      if (takeAsAnswer(text, info)) commit(text);
+      return;
+    }
     if (isLaggingEcho(text, info)) { dropLaggingEcho(); return; }
     if (jarvisTalking()) {
       if (talkOver && ear.decidesEndOfTurn) duck();
@@ -331,6 +458,8 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     liveText = '';
     const said = String(text || '').trim();
     if (!said) { ui.liveUser(null); return; }
+    if (question) { answerHeard(said); return; }
+    if (repeatsAnswer(said)) { ui.liveUser(null); return; }
     // AC-8: Jarvis's own words (a reply or one of its short lines) coming back through the
     // speakers while it talks or just after it stopped.
     const own = [ownAtFirstHeard, ownRecentWords()].filter(Boolean).join(' ');
@@ -341,7 +470,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
       ui.liveUser(null);
       return;
     }
-    // Kept as his answer, but flagged: the server won't count it as approving a card.
+    // Kept as the owner's answer, but flagged: the server won't count it as approving a card.
     oneWordEcho = talkOver && own && isOneWordEcho(said, own) ? said : null;
     ui.userLine(said);
     if (isEndPhrase(said)) {                       // AC-2: "that's all"
@@ -350,18 +479,19 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
       endConversation('ended');
       return;
     }
-    // His last sound, for the timing log (AC-3). If the mic level never showed it (for example
-    // he spoke over Jarvis, when the level is Jarvis's own voice), his last words are the best
+    // The owner's last sound, for the timing log (AC-3). If the mic level never showed it (for example
+    // The owner spoke over Jarvis, when the level is Jarvis's own voice), the owner's last words are the best
     // guess: "now" would log a wait of 0 ms that never happened.
     submit(said, heardVoice ? lastVoiceAt : wordsAt ?? clock.now(), 'voice');
   }
 
   /**
-   * Send what the owner said or typed. If he adds more before Jarvis has answered, the question is
+   * Send what the owner said or typed. If the owner adds more before Jarvis has answered, the question is
    * resent with both parts (so Claude sees all of it, BUG-7), but at most
    * MAX_SENDS_PER_QUESTION times and within the same 30 s give-up time (BUG-2).
    */
   function submit(text, endAt, kind) {
+    if (selfOpened) selfOpened = 'answered';
     if (current && !current.sounding) {
       const origin = current.origin;
       // Never throw away an answer that has already arrived (BUG-13): if its first sentence is
@@ -383,19 +513,23 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
   /** Nobody is talking and no reply is on its way: an alert line can be said now. */
   function quietMoment() {
     if (current || liveText || sounds.size || starting || state === 'thinking') return false;
-    // Chrome's listening: his voice can be on the mic before any words come through.
+    // Chrome's listening: the owner's voice can be on the mic before any words come through.
     return !(inConversation && heardVoice && clock.now() - lastVoiceAt < timing.endpointQuietMs);
   }
   function sayAnnouncement() {
     if (!announcements.length || !quietMoment()) return;
-    const text = announcements.shift();
-    if (!offline) sayLocal(text, { transcript: false });   // offline: shown and chimed, not spoken
+    // A question comes after anything else waiting, so Jarvis can listen straight after it.
+    const next = announcements.findIndex((a) => !a.listen);
+    const { text, listen: ask } = announcements.splice(Math.max(next, 0), 1)[0];
+    if (!offline) sayLocal(text, { transcript: false, ask });   // offline: shown and chimed, not spoken
   }
 
   /** Called every ~30 ms with the time, for the microphone level checks. */
   function tick(now) {
     sayAnnouncement();
+    if (question && !question.armed) armQuestion();
     if (!inConversation) return;
+    if (selfOpened && closeIfSilent(now)) return;
     // Natural listening must not doze while Jarvis is thinking or talking (lag fix).
     if (jarvisTalking() || state === 'thinking') ear.keepAwake?.();
     const level = mic.level();
@@ -412,8 +546,8 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
       if (state === 'thinking') setState('listening');
     } else if (heardVoice && liveText && state === 'listening' && now - lastVoiceAt >= timing.thinkSilenceMs
       && !ear.decidesEndOfTurn && turnShape(liveText) === 'complete') {
-      // AC-13: he has clearly finished, so show at once that he was heard. If he trailed off
-      // ("and…", "um…"), stay on Listening while he thinks: Thinking then appears when sent.
+      // AC-13: the owner has clearly finished, so show at once that the owner was heard. If the owner trailed off
+      // ("and…", "um…"), stay on Listening while the owner thinks: Thinking then appears when sent.
       setState('thinking');
     }
   }
@@ -541,12 +675,12 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
 
   /**
    * Where a turn's wait went (AC-3), all in ms:
-   *   endpointMs  his last sound -> words taken as finished
+   *   endpointMs  the owner's last sound -> words taken as finished
    *   waitMs      -> request sent (waiting for the previous turn's record to be saved)
    *   claudeMs    -> Claude's first text arrived
    *   chunkMs     -> first speakable chunk complete
    *   voiceMs     -> first sound playing (voice service + audio start)
-   * and for natural listening: fluxEotMs (how long Flux waited after his last word),
+   * and for natural listening: fluxEotMs (how long Flux waited after the owner's last word),
    * fluxEotConfidence and the lag numbers (fluxBacklogMs, fluxPageLagMs, fluxRelayLagMs,
    * fluxDroppedMs; see build notes, "Lag fix"). `ears` says which listening heard the turn.
    */
@@ -577,6 +711,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
   function finishReply(r) {
     if (r.finished || current !== r) return;
     r.finished = true;
+    question = null;
     for (const t of r.timers) clock.clearTimeout(t);
     showUpTo(r, r.sentences.length - 1);
     r.line?.done({ interrupted: false });
@@ -585,7 +720,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     report(r, text, false);
     lastSpoken = { text, endedAt: clock.now() };
     current = null;
-    if (queuedText) {                              // words he added while the answer was coming
+    if (queuedText) {                              // words the owner added while the answer was coming
       const q = queuedText; queuedText = '';
       send(q, clock.now(), 'voice');
       return;
@@ -595,6 +730,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
 
   function afterReply() {
     if (offline) { setState('offline'); return; }
+    if (selfOpened && settled) { endConversation('silence'); return; }
     if (inConversation) listen();                  // AC-2 hands-free
     else setState('idle');
   }
@@ -618,6 +754,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     const r = current;
     if (!r) return '';
     r.finished = true;
+    question = null;
     for (const t of r.timers) clock.clearTimeout(t);
     const stopped = r.voice ? hush() : null;         // AC-6: stop speaking now, drop queued speech
     // Held-back words are only sent after an answer that finishes normally; interrupting,
@@ -627,7 +764,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     const said = spokenSoFar(r, stopped);
     current = null;
     if (silent) {
-      // Replaced before anything was said (he kept talking, or Try again): drop it from the record.
+      // Replaced before anything was said (the owner kept talking, or Try again): drop it from the record.
       report(r, '', false, true);
       return '';
     }
@@ -707,6 +844,7 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
         lastSpoken = { text: localLines.get(id), endedAt: clock.now() };
         localLines.delete(id);
         if (!liveText) ear.commit();                // its echo, heard while it spoke, is dropped
+        if (asking.delete(id)) void openForAnswer();
         return;
       }
       const r = current;
@@ -716,11 +854,13 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
       if (!liveText) ear.commit();
       r.doneIdx = Math.max(r.doneIdx, r.items.get(id));
       if (r.streamDone && r.doneIdx >= r.sentences.length - 1) finishReply(r);
+      else armQuestion();
     },
     error(id, kind) {
       sounds.delete(id);
       if (speakingNow && speakingNow.id === id) speakingNow = null;
       localLines.delete(id);
+      asking.delete(id);
       const r = current;
       // AC-53: reply as text instead. At the monthly limit (Step 4b) the Paused notice says why.
       if (kind !== 'paused') ui.banner('voice-out', { allowance: kind === 'allowance' });
@@ -747,9 +887,12 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
   });
 
   /** A short line Jarvis says itself, without asking Claude. */
-  function sayLocal(text, { transcript = true } = {}) {
+  function sayLocal(text, { transcript = true, ask = false } = {}) {
     if (transcript) { const line = ui.jarvisBegin(); line.append(text); line.done({ interrupted: false }); }
-    if (!settings.muted) localLines.set(say(text), text);
+    if (settings.muted) return;
+    const id = say(text);
+    localLines.set(id, text);
+    if (ask) asking.add(id);
   }
 
   return {
@@ -760,9 +903,12 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     get interruptible() { return state === 'speaking' && !!current && current.voice; },
     tick,
 
-    /** Talk / End button and Space. While Jarvis is speaking they interrupt it (AC-6). */
-    toggleTalk() {
+    /** Talk / End button and Space (`key`). While Jarvis is speaking they interrupt it (AC-6). */
+    toggleTalk({ key = false } = {}) {
       if (offline) return;
+      // Space to answer, when Jarvis has just opened the mic itself (or is opening it): it means "I want to talk", not "stop".
+      if (starting) selfOpened = null;
+      if (key && inConversation && selfOpened === 'asked' && !current) { selfOpened = null; listen(); return; }
       if (state === 'speaking' && current && current.voice) {
         brain.event?.('stop-by-key');
         stopReply({});
@@ -788,9 +934,34 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
       if (!t || offline) return false;
       clear('endpoint'); liveText = ''; ownAtFirstHeard = null; ui.liveUser(null);
       ui.userLine(t);
+      // Typed can't be Jarvis's own voice, so it needn't wait for the question to finish playing.
+      if (question) { if (!question.paused) sendAnswer(t, 'typed'); return true; }
       submit(t, clock.now(), 'typed');
       return true;
     },
+    /**
+     * A screen task asks the owner (or asks again): the owner's next words or typed message are sent to
+     * `onAnswer(text, how)` instead of starting a new turn. `spoken` is what Jarvis just said.
+     */
+    askAnswer({ id, spoken, onAnswer }) {
+      question = { id, spoken: String(spoken || ''), onAnswer, armed: false, armedAt: null, paused: false };
+      if (current?.sounding && state === 'thinking') setState('speaking');   // asked again after the owner's answer
+      armQuestion();
+    },
+    /** The answer couldn't be sent: listen for it again. */
+    resumeAnswer(id) {
+      if (!question || question.id !== id) return;
+      question.paused = false;
+      armQuestion();
+    },
+    /** The question is over (answered, timed out, stopped). */
+    endAnswer(id) {
+      if (!question || (id != null && question.id !== id)) return;
+      question = null;
+      liveText = ''; liveStartedAt = null; ui.liveUser(null); clear('endpoint');
+      if (current) setState(current.sounding ? 'speaking' : 'thinking');
+    },
+    get waitingForAnswer() { return !!question; },
     retry() {
       ui.clearBanner('error');
       if (current) {
@@ -805,8 +976,13 @@ export function createConversation({ ui, mic, ear, mouth, brain, clock, settings
     keepWaiting() { ui.clearBanner('slow'); },
     /** A short line Jarvis says itself (e.g. after the "Forget this?" card's buttons). */
     sayLine(text) { sayLocal(text); },
-    /** An alert line: said at the next quiet moment, unless muted (AC-37, AC-42 is decided by the caller). */
-    announce(text) { if (text && !settings.muted) announcements.push(String(text)); },
+    /**
+     * An alert line: said at the next quiet moment, unless muted (AC-37, AC-42 is decided by the caller).
+     * listen: it is a question, so Jarvis listens for the answer for a few seconds afterwards.
+     */
+    announce(text, { listen: ask = false } = {}) { if (text && !settings.muted) announcements.push({ text: String(text), listen: !!ask }); },
+    /** What Jarvis asked is dealt with: if it opened the mic itself, it stops listening after this reply. */
+    askSettled() { if (selfOpened) settled = true; },
     /** The spoken brief (Hear brief): said now, sentence by sentence, not in the transcript or the record. */
     sayAside(text) {
       for (const s of String(text || '').match(/[^.!?]+[.!?]+["”’]?|[^.!?]+$/g) || []) {

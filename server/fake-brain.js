@@ -28,6 +28,16 @@ import { fakeComplete } from './business/fake-complete.js';
 //   "remind me tomorrow at 9 to pay the rent" -> set_reminder (Jarvis then says the time and text);
 //   "what reminders do I have" -> list_reminders; "cancel the Mum reminder" -> cancel_reminder;
 //   "move the rent one to 10" -> change_reminder. The morning brief request -> a short made-up brief.
+// Agents (test mode: the pretend agent in server/agents/fake-agent.js; free):
+//   "send an agent to research …"      -> send_agent (a researcher with the web)
+//   "send a team of agents to compare …" -> send_agent with two parts (a lead and two team members)
+//   "create an agent called writer to draft posts [in the Marketing team]", "create a Marketing team" -> agent_team create
+//   "put the writer in the Sales team" -> agent_team move; "remove the writer agent", then "yes" -> agent_team remove (asked once)
+//   "show me my agents" -> jarvis_app open
+//   "send an agent to write …"         -> send_agent (a writer with the owner's added files and its own folder)
+//   "open that" after an agent's note  -> open_on_mac with the result file's exact path (the .docx when there is one)
+//   "make that into a Word document"   -> send_agent: a writer that, like the first real try, is told only about
+//                                          "the research from earlier" (no "use"), so Jarvis's check-and-fix shows
 
 const LONG = 'Here is a longer answer so you can try talking over me. ' +
   'The first thing to know is that I speak one sentence at a time. ' +
@@ -82,6 +92,46 @@ async function useMemory(said, t, facts, tool, speak) {
     const out = await tool('forget', { fact_ids: ids, phrases: [phrase] });
     const what = m[1].replace(/[.!?]+$/, '').replace(/\bmy\b/gi, 'your');
     await speak(/Nothing saved matches/.test(out.result) ? `I don’t have ${what} saved, so there’s nothing to forget.` : "Here's what I'll forget. Shall I?");
+    return true;
+  }
+  // Website jobs (test mode: the pretend team in server/sites/fake-agent.js changes test mode's own copy).
+  if ((m = said.match(/^(?:please\s+)?test website[,:]?\s*(.*?)[.!?]*$/i))) {
+    await speak('I’ll ask a small team to add a test banner to the top of the site.');
+    await tool('website_job', { site: 'Taylor Plumbing', request: m[1] || 'add a test banner at the top of the home page' });
+    return true;
+  }
+  // "Check my site" (test mode: pretend page readers) and "fix 1 and 3" from its list.
+  if (/^(?:please\s+)?check (?:my |the )?(?:web)?site\b/i.test(said)) {
+    await tool('check_website', { site: 'Taylor Plumbing' });
+    return true;
+  }
+  if ((m = said.match(/^(?:please\s+)?fix\s+((?:all|every\w*|\d[\d\s,and&to-]*))[.!?]*$/i))) {
+    await tool('website_job', { site: 'Taylor Plumbing', fix: m[1] });
+    return true;
+  }
+  // Screen tasks (test mode: the stand-in screen and screen Claude below; nothing real is touched).
+  if ((m = said.match(/^(?:please\s+)?(?:test screen|on (?:my |the )?screen)[,:]?\s*(.*?)[.!?]*$/i))) {
+    await tool('do_on_screen', { task: m[1] || 'make a note called Q1 ideas' });
+    return true;
+  }
+  // Opening things (test mode: the stand-in opener only records what it would open).
+  if ((m = said.match(/^(?:please\s+)?(?:open|go to|show me|show)\s+(.+?)[.!?]*$/i))) {
+    const what = m[1].replace(/^(?:up\s+)?(?:my|the)\s+/i, '');
+    const kind = /\bin finder$/i.test(what) ? 'show_in_finder'
+      : /\.[a-z]{2,}(\/|$)/i.test(what) && !/\s/.test(what) ? 'website'
+        : /^(desktop|downloads|documents|pictures|movies|music)( folder)?$/i.test(what) ? 'folder'
+          : /^(notes|safari|chrome|google chrome|calendar|mail|finder|word|excel|powerpoint|music|photos)$/i.test(what) ? 'app' : 'file';
+    await tool('open_on_mac', { kind, target: what.replace(/\s+in finder$/i, '') });
+    return true;
+  }
+  // File memory (test mode): search the added files, read the best part, say where it came from.
+  if (/\b(file|files|document|contract|deck|slides?|spreadsheet|sheet|pdf)\b/.test(t)) {
+    const found = await tool('search_files', { queries: [said] });
+    const hit = /\n\[(f\d+)\] (.+?), part (\d+) \(/.exec(String(found.result));
+    if (!hit) { await speak("I couldn't find that in your files."); return true; }
+    const read = await tool('read_file_part', { file_id: hit[1], from_part: Number(hit[3]) });
+    const body = String(read.result).split(/--- part \d+ \([^)]*\) ---\n/)[1] || '';
+    await speak(`From ${hit[2]}: ${body.split('\n').slice(0, 2).join(' ').slice(0, 220)}`);
     return true;
   }
   if (/\bwhat did we\b|\blast week\b|\bdid we (?:talk|decide|say)\b/.test(t)) {
@@ -197,6 +247,51 @@ function clockFrom(h, mi, ap) {
 }
 
 /** Plays Claude's part with the reminder tools. Returns true if it handled the message. */
+/** Plays Claude's part with send_agent, and "open that" for an agent's result. Returns true if it handled the message. */
+async function useAgents(said, t, messages, tool, speak, state) {
+  let m;
+  const told = async (out, text) => { await speak(out.isError || /^Nothing was changed/.test(out.result) ? out.result : text); return true; };
+  const agentFor = (name, job) => ({ name, job, instructions: `Do this well: ${job}. Say plainly when something is missing.`, tools: ['web'] });
+  if ((m = said.match(/^(?:hey jarvis,? )?(?:please )?create an agent called ([a-z ]+?) (?:to|that) (.+?)(?: in the ([a-z ]+?) team)?[.!]?$/i))) {
+    return told(await tool('agent_team', { action: 'create', agents: [agentFor(m[1], m[2])], ...(m[3] ? { team: m[3] } : {}) }), `Done. I’ve added the ${m[1]} agent${m[3] ? ` to the ${m[3]} team` : ''}. Want me to give it a job?`);
+  }
+  if ((m = said.match(/^(?:please )?create an? ([a-z ]+?) team[.!]?$/i))) {
+    return told(await tool('agent_team', { action: 'create', team: m[1], agents: [agentFor(`${m[1]} researcher`, 'Finds ideas and facts'), agentFor(`${m[1]} writer`, 'Drafts the words')] }), `Your ${m[1]} team is ready: a researcher and a writer.`);
+  }
+  if ((m = said.match(/^put the ([a-z ]+?) in the ([a-z ]+?) team[.!]?$/i))) return told(await tool('agent_team', { action: 'move', members: [m[1]], team: m[2] }), `The ${m[1]} is in the ${m[2]} team now.`);
+  if ((m = said.match(/^remove the ([a-z ]+?) agent[.!]?$/i)) || (state.removing && /^yes\b/i.test(said) && (m = [0, state.removing]))) {
+    const out = await tool('agent_team', { action: 'remove', agent: m[1] });
+    state.removing = /^Not removed yet/.test(out.result) ? m[1] : null;
+    return told(out, state.removing ? `Remove the ${m[1]} agent for good?` : `The ${m[1]} agent is gone.`);
+  }
+  if (/^show me my agents[.!]?$/i.test(said)) { await tool('jarvis_app', { action: 'open', page: 'agents' }); return true; }
+  if ((m = said.match(/^(?:please\s+)?send (?:an? |a team of |some )?(agent|agents|team)(?: of agents)? to (.+?)[.!?]*$/i))) {
+    const what = m[2].trim();
+    const team = /team|agents/i.test(m[1]);
+    const writer = /^(write|draft)\b/i.test(what);
+    await tool('send_agent', {
+      role: writer ? 'writer' : 'researcher',
+      job: `${what.charAt(0).toUpperCase()}${what.slice(1)}`.slice(0, 100),
+      brief: what,
+      tools: writer ? ['files', 'write'] : ['web'],
+      ...(team ? { parts: [{ name: 'researcher for the first half', brief: `First half of: ${what}` }, { name: 'researcher for the second half', brief: `Second half of: ${what}` }] } : {}),
+    });
+    return true;
+  }
+  if (/^(?:please\s+)?(?:make|turn) (?:that|it|this|the result) into an? (?:word|docx)(?: document| doc| file)?[.!?]*$/i.test(said)) {
+    await tool('send_agent', { role: 'writer', job: 'Turning the research into a Word document', brief: 'Turn the research from earlier into a Word document.', tools: ['write'] });
+    return true;
+  }
+  if (/^(?:please\s+)?open (?:that|it|the result|the agent'?s? result)[.!?]*$/i.test(said)) {
+    const text = messages.flatMap((msg) => (typeof msg.content === 'string' ? [msg.content] : (msg.content || []).map((b) => b.text || ''))).join('\n');
+    const found = [...text.matchAll(/saved at (.+?\.(?:md|docx))\. To open it/g)].at(-1);
+    if (!found) return false;
+    await tool('open_on_mac', { kind: 'file', target: found[1] });
+    return true;
+  }
+  return false;
+}
+
 async function useReminders(said, t, tool, speak) {
   let m;
   const sayBack = async (out) => { if (out.isError) await speak(toldToSay(out.result) || 'I couldn’t set that reminder.'); };
@@ -240,7 +335,7 @@ function fakeBrief(request) {
     return rest.split('\n').filter((l) => /^- \d|^- All day/.test(l)).map((l) => l.replace(/^- /, ''));
   };
   const events = section('Today\'s events');
-  const reminders = section('His reminders today');
+  const reminders = section('The owner\'s reminders today');
   const emails = (request.match(/^From: /gm) || []).length;
   const parts = ['Good morning.'];
   if (/Google login has expired/.test(request)) parts.push('I can’t see your calendar or email because your Google login has expired.');
@@ -345,6 +440,7 @@ export function createFakeBrain({ delayMs = 40 } = {}) {
       }
       // Like the real brain, Jarvis's own words for a tool's result (`say`) are spoken in the reply.
       const tool = runTool ? async (name, input) => { toolCalls.push({ name, input }); const r = await runTool(name, input); if (r?.say) await speak(out && !/\s$/.test(out) ? ` ${r.say}` : r.say); return r; } : null;
+      if (tool && await useAgents(said, t, messages, tool, speak, state)) return { text: out, stopReason: 'end_turn', model: 'fake' };
       if (tool && await useReminders(said, t, tool, speak)) return { text: out, stopReason: 'end_turn', model: 'fake' };
       if (tool && await useMemory(said, t, facts, tool, speak)) return { text: out, stopReason: 'end_turn', model: 'fake' };
       if (tool && await useActions(said, t, tool, speak, state)) return { text: out, stopReason: 'end_turn', model: 'fake' };
@@ -352,6 +448,35 @@ export function createFakeBrain({ delayMs = 40 } = {}) {
       await speak(t.includes('test long') ? LONG
         : `You said: ${said.replace(/[.!?]+$/, '')}. This is the stand-in brain, so I can't really answer yet.`);
       return { text: out, stopReason: 'end_turn', model: 'fake' };
+    },
+  };
+}
+
+/**
+ * Test mode's stand-in for the screen task's Claude (server/screen/agent.js): a short made-up task
+ * that opens Notion, clicks, types, asks the owner once aloud ("I'm about to …. Okay?"), then saves. Free, and only the
+ * stand-in screen (server/screen/fake-hands.js) sees its actions.
+ */
+export function createFakeScreenClient({ delayMs = 400 } = {}) {
+  const use = (id, name, input, computer = true) => ({ type: 'tool_use', id, name, input, ...(computer ? { toolset_name: 'computer' } : {}) });
+  const SCRIPT = [
+    [{ type: 'text', text: 'Opening Notion first.' }, use('f1', 'go_to_page', { url: 'notion.so' }, false)],
+    [use('f2', 'left_click', { coordinate: [400, 300] }), use('f3', 'type', { text: 'Q1 ideas' }), use('f4', 'screenshot', {})],
+    [use('f5', 'ask_owner_first', { step: 'Share the note "Q1 ideas" with Ali', why: 'You asked me to share it once it was made.' }, false)],
+    [use('f6', 'key', { text: 'super+s' }), use('f7', 'screenshot', {})],
+  ];
+  return {
+    messages: {
+      async create(params, { signal } = {}) {
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, delayMs);
+          signal?.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('aborted'), { name: 'AbortError', kind: 'aborted' })); }, { once: true });
+        });
+        const turn = params.messages.filter((m) => m.role === 'assistant').length;
+        const usage = { input_tokens: 3000, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+        if (turn < SCRIPT.length) return { model: params.model, stop_reason: 'tool_use', content: SCRIPT[turn], usage };
+        return { model: params.model, stop_reason: 'end_turn', content: [{ type: 'text', text: 'I made the page Q1 ideas in Notion and shared it with Ali.' }], usage };
+      },
     },
   };
 }

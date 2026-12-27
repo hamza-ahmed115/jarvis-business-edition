@@ -1,7 +1,8 @@
 // The microphone, with Chrome's echo cancellation, noise suppression and automatic gain on.
 // Used for the IN meter, for noticing when the owner stops talking (AC-13), and, with the
-// premium voice, for noticing quickly when he talks over Jarvis (AC-6).
-// Opened only while a conversation is on: Jarvis never listens in the background.
+// premium voice, for noticing quickly when the owner talks over Jarvis (AC-6).
+// Opened only while a conversation is on, which the owner starts, or Jarvis for a few seconds after it has asked
+// something (setting "Listen after asking"). It never listens in the background.
 
 /** Map a raw RMS value to 0..1 on a decibel scale (-60 dB = 0, -10 dB = 1). */
 export function levelFromRms(rms) {
@@ -49,6 +50,8 @@ export function createMic() {
       if (!opening) opening = open().finally(() => { opening = null; });
       return opening;
     },
+    /** May Jarvis open it without a click? Only when Chrome already allows it (no pop-up) and Jarvis is on screen. */
+    async mayOpenItself() { return !document.hidden && await microphonePermission() === 'granted'; },
     stop() {
       generation++;
       if (stream) stream.getTracks().forEach((t) => t.stop());

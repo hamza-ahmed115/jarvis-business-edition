@@ -1,15 +1,17 @@
 // The Activity page (AC-35, docs/wireframes/activity.html): every email, event or change Jarvis
 // proposed, with the time, what it was in plain words, who approved it and how, and the result.
-// Read-only: nothing here can be edited or deleted. Stored only on this Mac (data/activity/).
+// Read-only: nothing here can be edited or deleted. Stored only on this Mac (business-data/activity/).
 // Opened from "Activity" in the controls bar; Esc or Close goes back.
 // The row wording (title, how, tag) comes from the server (server/activity.js activityRow).
 
 
+import { forThisComputer } from './windows-words.js';
+
 const PAGE = 50;              // rows shown at a time, then "Show older"
 export const FILTERS = [
   ['all', 'All', () => true],
-  ['done', 'Done', (r) => r.tag === 'Done'],
-  ['cancelled', 'Cancelled', (r) => r.tag === 'Cancelled' || r.tag === 'Replaced'],
+  ['done', 'Done', (r) => r.tag === 'Done' || r.tag === 'Kept' || r.tag === 'No changes'],
+  ['cancelled', 'Cancelled', (r) => r.tag === 'Cancelled' || r.tag === 'Replaced' || r.tag === 'Not kept'],
   ['failed', 'Didn’t work', (r) => r.tag === 'Didn’t work' || r.tag === 'Not sure'],
 ];
 
@@ -38,7 +40,7 @@ export function dayHeading(ms, now = Date.now()) {
   return name;
 }
 
-const TAG_CLASS = { Done: 'ok', 'Didn’t work': 'bad', 'Not sure': 'amber', Waiting: 'amber' };
+const TAG_CLASS = { Done: 'ok', Kept: 'ok', 'Didn’t work': 'bad', 'Not sure': 'amber', Waiting: 'amber' };
 
 /**
  * @param root  the overlay element (#activity)
@@ -57,7 +59,7 @@ export function createActivityPage({ root, list, onClose = () => {} }) {
   const head = el('div', 'mhead');
   const title = el('h1', '', 'Activity'); title.id = 'actTitle';
   head.append(title, el('span', 'spacer'), button('Close', 'iconbtn', () => close()));
-  const lead = el('p', 'lead', 'Everything Jarvis has done, or was asked to do and didn’t. Stored only on this Mac.');
+  const lead = el('p', 'lead', forThisComputer('Everything Jarvis has done, or was asked to do and didn’t. Stored only on this Mac.'));
   const tabs = el('div', 'mtabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Show');
   const tabButtons = FILTERS.map(([key, label]) => {
     const b = button(label, 'mtab', () => { filter = key; shown = PAGE; render(); });

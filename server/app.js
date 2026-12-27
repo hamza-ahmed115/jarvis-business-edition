@@ -15,7 +15,10 @@ import { createLogs } from './logs.js';
 import { ENV_TEMPLATE } from './env-template.js';
 import { createListen, checkDeepgramKey, openDeepgram, FLUX_URL } from './listen.js';
 import { createMemoryStore, REDACTED } from './memory.js';
-import { findTool } from './tools/index.js';
+import { READS_OUTSIDE } from './tools/own-word.js';
+import { findTool, toolDefinitions } from './tools/index.js';
+import { createFileStore, MAX_FILE_BYTES } from './files/store.js';
+import { createFakeOpener } from './mac-open.js';
 import { handleMemoryApi, yesOrNo } from './memory-api.js';
 import { createGoogle, createGoogleWriter, GoogleError } from './google.js';
 import { createApprovals, approvalAnswer, APPROVAL_MS, TIMED_OUT_LINE, KINDS } from './approvals.js';
@@ -23,7 +26,7 @@ import { createActivity, activityRow } from './activity.js';
 import { notePeople, addressesIn } from './tools/people.js';
 import { eventRef } from './tools/google.js';
 import { createReminderStore, resolveWhen, reminderView, isOpen } from './reminders.js';
-import { createAlerts, createSettingsStore, alertAnswer } from './alerts.js';
+import { createAlerts, createSettingsStore, alertAnswer, inQuietHours } from './alerts.js';
 import { createClock } from './test-clock.js';
 import { createSpendMeter, PAUSED_REPLY, CAP_LINE } from './spend.js';
 import { createBusinessStore } from './business/store.js';
@@ -34,6 +37,22 @@ import { createQuotes } from './business/quotes.js';
 import { deleteData } from './business/privacy.js';
 import { proposeEmailTool } from './tools/actions.js';
 import { FAKE_CHECKS, makeClaudeCreditCheck, makeElevenCheck } from './business/setup-check.js';
+import { createScreenControl } from './screen/control.js';
+import { createFakeScreenHands } from './screen/fake-hands.js';
+import { createSiteJobs } from './sites/jobs.js';
+import { createSiteCheck } from './sites/check.js';
+import { createAgentJobs } from './agents/jobs.js';
+import { isWindows, openInNotepad, windowsWording } from './windows.js';
+import { windowsSpaceLine } from './sites/win-sandbox.js';
+import { createTeam } from './agents/team.js';
+import { createFollowups } from './autopilot/followups.js';
+import { createLimits, bottleneckReport } from './autopilot/limits.js';
+import { createAhead } from './autopilot/ahead.js';
+import { createDecisions } from './autopilot/decisions.js';
+import { createSecond } from './autopilot/second.js';
+import { securityReport } from './business/security.js';
+import { AGENT_DOLLARS } from './agents/limits.js';
+import { createHudFeed, createDaySpend, hudView, createHeadlines } from './hud.js';
 
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const MAX_BODY = 64 * 1024;
@@ -75,12 +94,13 @@ export function readSettings(envPath = path.join(PROJECT_DIR, '.env')) {
 export { cutText };
 
 /**
- * Setup helper: open projects/jarvis/.env in TextEdit so the owner can paste their key.
+ * Setup helper: open projects/jarvis/.env in TextEdit (Notepad on Windows) so the owner can paste their key.
  * If the file doesn't exist yet, it is first copied from .env.example (key names only,
  * no values). Jarvis never reads the key values here; it only opens the file for them.
  */
 function openInTextEdit(file) {
   if (process.platform === 'darwin') execFile('open', ['-e', file], () => {});
+  else if (isWindows()) openInNotepad(file);
 }
 
 export function openEnvInTextEdit(dir = PROJECT_DIR, opener = openInTextEdit) {
@@ -122,8 +142,14 @@ export function createApp({
   fakeEars = false,
   fluxBase = FLUX_URL,
   // Memory (Step 2): saved facts and past conversations. server/index.js passes the real store
-  // in data/; the default keeps everything in working memory, so tests never touch data/.
+  // in business-data/; the default keeps everything in working memory, so tests never touch business-data/.
   memory = createMemoryStore(),
+  // File memory: files the owner adds (server/files/store.js). index.js passes the real store in
+  // business-data/files; the default keeps them in working memory, so tests never touch the data folder.
+  files = createFileStore(),
+  // Opening things on the Mac (server/mac-open.js). The default only records, so tests never open
+  // anything; index.js passes the real opener (or, in test mode, the recording stand-in).
+  opener = createFakeOpener(),
   // How long a "Forget this?" card waits for their yes or no (BUG-32). Any other message ends it sooner.
   forgetCardMs = FORGET_CARD_MS,
   // Reading Google Calendar and Gmail (Step 3a) through gws. Default: the gws set in settings
@@ -133,20 +159,20 @@ export function createApp({
   // executor. With a stand-in reader (tests) and no writer given, every write is refused, so a
   // test can never reach the real Google by accident.
   googleWriter = null,
-  // The Activity record (AC-35). server/index.js passes the one in data/; the default keeps it in
-  // working memory, so tests never touch data/.
+  // The Activity record (AC-35). server/index.js passes the one in business-data/; the default keeps it in
+  // working memory, so tests never touch business-data/.
   activity = createActivity(),
   approvalMs = APPROVAL_MS,
   recheckMs,                       // tests only: shorter waits before searching Gmail again (BUG-59)
-  // Step 4a: reminders, alerts and their settings. server/index.js passes the ones in data/; the
-  // defaults keep everything in working memory, so tests never touch data/. `clock` is Jarvis's
+  // Step 4a: reminders, alerts and their settings. server/index.js passes the ones in business-data/; the
+  // defaults keep everything in working memory, so tests never touch business-data/. `clock` is Jarvis's
   // "now": the Mac's clock, or in test mode one the Settings page can move.
   clock = createClock(),
   reminders = createReminderStore({ now: clock.now }),
   alertSettings = createSettingsStore(),
   alertsRoot = null,
-  // Step 4b: the spending meter. server/index.js passes the one in data/spend/; the default keeps
-  // its counts in working memory, so tests never touch data/.
+  // Step 4b: the spending meter. server/index.js passes the one in business-data/spend/; the default keeps
+  // its counts in working memory, so tests never touch business-data/.
   spend = createSpendMeter({ settings: alertSettings, now: clock.now, logs, safetyCap: MAX_CALLS_PER_REPLY }),
   // Business Edition: the owner's details and the About your business page. server/index.js passes
   // the one in business-data/; the default keeps everything in working memory.
@@ -168,9 +194,27 @@ export function createApp({
   webRender = null,
   // Where the business features keep their files (business-data/); null keeps them in working memory.
   businessRoot = null,
+  // The Security tab: () => the network address the server really listens on (server/index.js); unknown in most tests.
+  listenAddress = () => null,
   // Feature 9: () => the help link's web address ('' hides it). From business-edition.json.
   helpUrl = () => readHelpUrl(),
+  // Screen control (server/screen/). The defaults are the stand-in hands, which only record, and no
+  // Claude client, so a test can never touch the real screen or a paid API. index.js passes the real
+  // ones (or, in test mode, the stand-ins).
+  screenHands = createFakeScreenHands(),
+  makeScreenClient = () => null,
+  // Website jobs (server/sites/): { store, run, jobsRoot, chromePath, getQuery, chooseFolder, ... }. Default:
+  // none, so a test can never copy a folder, run npm or start the Agent SDK. index.js passes the real ones
+  // (or, in test mode, a pretend SDK and planner).
+  sites = null,
+  // Jarvis's own agents (server/agents/): { root, getQuery, getApiKey?, lookup? }. Default: none, so a test
+  // can never start the Agent SDK. index.js passes the real ones (or, in test mode, a pretend SDK).
+  agents = null,
+  // The computer Jarvis runs on. On Windows website jobs need a one-time setup (docs/WINDOWS-TRIAL.md).
+  platform = process.platform,
 } = {}) {
+  // Why website jobs, checks and adding a site can't be used right now, in plain words, or null when they can.
+  const sitesOff = () => (isWindows(platform) ? windowsSpaceLine() : null);
   let services = null;
   function reload() {
     const config = loadSettings();
@@ -192,9 +236,12 @@ export function createApp({
         if (!inner.complete) throw Object.assign(new Error('not available'), { kind: 'service' });
         return inner.complete({ ...opts, onUsage: (model, usage) => spend.addClaude(model, usage) });
       },
+      // A fraction of a cent, at most about once an hour per model: counted and refused when paused.
+      prime: (opts = {}) => (spend.blocked() || !inner.prime ? Promise.resolve(false)
+        : inner.prime({ ...opts, onUsage: (model, usage) => spend.addClaude(model, usage) })),
       async reply(opts) {
         if (spend.blocked()) throw Object.assign(new Error('monthly limit reached'), { kind: 'paused' });
-        return inner.reply({ ...opts, onUsage: (model, usage) => spend.addClaude(model, usage) });
+        return inner.reply({ ...opts, onUsage: (model, usage) => { spend.addClaude(model, usage); opts.onUsage?.(model, usage); } });
       },
     };
   }
@@ -224,15 +271,78 @@ export function createApp({
     (meta.actionNotes ||= []).push(text);
     if (meta.actionNotes.length > 10) meta.actionNotes.shift();
   }
+  const followCards = new Map();     // approval card id -> the person it follows up (as readyToSend checked them)
   const approvals = createApprovals({
     writer, reader: googleReader, activity, logs, timeoutMs: approvalMs, ...(recheckMs ? { recheckMs } : {}),
     onNote: noteFor,
+    // "Make it shorter" puts a new card up for the same follow-up: it needs the same last check.
+    onPropose(a, old) {
+      const p = old && followCards.get(old.id);
+      if (p && a.kind === 'email' && a.plan.to.join() === p.address && [null, old.plan.replyTo].includes(a.plan.replyTo)) followCards.set(a.id, p);
+    },
+    // The card may have been up for minutes, or another window may have one for the same person: look again at the yes.
+    before: async (a) => (followCards.has(a.id) ? followups.claim(followCards.get(a.id)) : null),
+    onEnd(a) {
+      if (a.kind !== 'email') return;
+      const p = followCards.get(a.id);
+      if (a.state === 'failed') { if (p) followups.release(p.address); return; }
+      // Went, saved as a draft, or not sure: nobody is offered again. Also for an email to them that didn't start here.
+      for (const address of a.plan.to) followups.sent(address, a.state === 'unknown' ? 'unknown' : a.mode);
+      followCards.delete(a.id);
+    },
     onDone(a, answer) {
       // A new event gets a ref, so "move it to 4" can find it.
       if (a.kind !== 'event-add') return;
       const ref = eventRef(sessions.get(a.sessionId).meta, a.plan.send.body.id);
       noteFor(a.sessionId, `The event "${a.facts.title}" is now on their calendar (${a.facts.when}); its ref is ${ref}.`);
     },
+  });
+  // One screen task at a time; its Claude calls go through the same spend meter as every reply.
+  const screen = createScreenControl({
+    makeClient: () => makeScreenClient(services?.config), hands: screenHands, settings: alertSettings, spend, activity, logs, port,
+  });
+  // One website job at a time; its Claude use goes through the same spend meter, and it shares Jarvis's
+  // browser (for the preview) with screen tasks, so it won't start while a screen task runs.
+  const siteStore = sites?.store || null;
+  const siteJobs = sites ? createSiteJobs({
+    ...sites,
+    makeClient: sites.makeClient || (() => makeScreenClient(services?.config)),
+    getApiKey: sites.getApiKey || (() => services?.config?.anthropicKey || null),
+    hands: screenHands, settings: alertSettings, spend, activity, logs, isBrowserBusy: () => screen.running,
+    otherBusy: () => !!siteCheck?.running, off: sitesOff,
+  }) : null;
+  // "Check my site": read only, Haiku page readers, its own $ limit; one website job or check at a time.
+  const siteCheck = sites ? createSiteCheck({
+    ...sites,
+    makeClient: sites.makeClient || (() => makeScreenClient(services?.config)),
+    settings: alertSettings, spend, activity, logs, isBrowserBusy: () => screen.running, otherBusy: () => !!siteJobs?.running, off: sitesOff,
+  }) : null;
+  // Agents Jarvis makes up for big jobs (send_agent): in the background, one at a time; their Claude use and
+  // web searches go through the same spend meter. Their cards and spoken results come with the page's regular ask.
+  const agentJobs = agents ? createAgentJobs({
+    ...agents,
+    getApiKey: agents.getApiKey || (() => services?.config?.anthropicKey || null),
+    // The result check (Haiku, plain Messages API, no tools) uses an ordinary client, like the screen tasks'.
+    makeClient: agents.makeClient || (() => makeScreenClient(services?.config)),
+    files, settings: alertSettings, spend, activity, logs, now: clock.now, platform,
+  }) : null;
+  // The owner's saved agents, their reviews and fact checks (server/agents/team.js). Jobs run in agentJobs above.
+  const teamHooks = {};       // filled in below by the limits the owner set
+  const team = createTeam({ root: businessRoot, workRoot: agents?.root || null, jobs: agentJobs, brain: () => services.brain, business, activity, logs, now: clock.now, hooks: teamHooks });
+  /** A line for Claude about a finished agent job, sent with the owner's next message (so "open that" works). */
+  function agentNote(sessionId, text) {
+    const meta = sessions.get(sessionId).meta;
+    (meta.agentNotes ||= []).push(text);
+    if (meta.agentNotes.length > 5) meta.agentNotes.shift();
+  }
+  /** The Security tab's report (server/business/security.js): tries the guards, reads no secrets. */
+  const security = () => securityReport({
+    envPath, agentRoot: agents?.root || null, agents: team.access(), address: listenAddress(), alone: limits.view().rules.filter((r) => r.on).map((r) => r.label),
+    tools: toolDefinitions(platform).map((t) => ({ name: t.name, needsApproval: !!findTool(t.name)?.needsApproval })),
+    spend: spend.view(), agentDollars: alertSettings.get().agentDollars || AGENT_DOLLARS,
+    filesCount: files.list().length, sitesCount: siteStore?.list?.().length || 0,
+    keys: { elevenlabs: !!services.config?.elevenKey, deepgram: !!services.config?.deepgramKey },
+    recent: activity.list({ since: clock.now() - 30 * 86_400_000 }), platform,
   });
   let lastWarm = 0;
   let proposalNo = 0;
@@ -245,6 +355,15 @@ export function createApp({
     speakBrief: async (request) => (await services.brain.reply({ messages: [{ role: 'user', content: request }], model: services.config.model })).text,
   });
   const nowNote = () => timeNote(new Date(clock.now()));
+  // The HUD (server/hud.js): tool kinds used since the server started, and today's spend so far.
+  const hudFeed = createHudFeed({ now: clock.now });
+  const daySpend = createDaySpend({ root: alertsRoot, logs });
+  // Calendar and email headlines for the HUD (plan C): the heads-ups' calendar read, plus important unread
+  // at most every 10 minutes while the window asks. Working memory only.
+  const headlines = createHeadlines({
+    meetings: () => alerts.headlineMeetings, calendarState: () => alerts.calendarState, google: googleReader,
+    showNames: () => alertSettings.get().hudHeadlines !== false, now: clock.now, logs,
+  });
 
   /** Saving the transcript must never break the conversation; problems go to the log, without words. */
   function keep(fn) {
@@ -270,6 +389,7 @@ export function createApp({
       if (!gone.has(conversationId)) gone.set(conversationId, new Set());
       gone.get(conversationId).add(turn);
     }
+    second.forgetDetail();
     for (const c of sessions.all()) {
       const turns = c.meta.conversationId && gone.get(c.meta.conversationId);
       if (turns) c.redactSaved(turns, REDACTED);
@@ -288,7 +408,7 @@ export function createApp({
     logs.error('memory', `facts.json could not be read; ${n.error ? `it could not be moved aside (${n.error}), so memory will not be saved` : `moved aside as ${n.file}`}`);
     return { type: 'memory', kind: 'unreadable', file: n.file, blocked: !!n.blocked };
   }
-  const memoryApi = { memory, sessions, forget, logs, cardOpen, notice: () => memory.notice };
+  const memoryApi = { memory, sessions, forget, logs, cardOpen, notice: () => memory.notice, onDeleted: () => second.forgetDetail() };
 
   // ---- Internet link check (AC-52): any answer from Anthropic's address means we're online.
   let link = { online: true, at: 0 };
@@ -372,6 +492,85 @@ export function createApp({
   // ---- Feature 5: the lead spotter. It reads with the read-only runner; a reply is only ever
   // proposed, as the usual email approval card, and sent only after the owner's yes on it.
   const leads = createLeads({ root: businessRoot, google: googleReader, brain: () => services.brain, business, now: clock.now, logs });
+  // ---- Autopilot (server/autopilot/): follow-ups with checks, what waits for the owner, limits, jobs at set times, how the
+  // owner decides, and the second Jarvis. None of these is given the Google writer or the approvals.
+  const auto = { root: businessRoot, brain: () => services.brain, logs, now: clock.now };
+  const followups = createFollowups({ ...auto, google: googleReader, business });
+  const limits = createLimits({ ...auto, team, leads, spend, activity });
+  const ahead = createAhead({ ...auto, team, memory, activity });
+  const decisions = createDecisions({ ...auto, activity });
+  const second = createSecond({ ...auto, memory, business });
+  Object.assign(teamHooks, { onRun: limits.onRun, onSuggestions: limits.onSuggestions });
+  const autopilot = {
+    followups, limits, ahead, decisions, second,
+    report: () => bottleneckReport({
+      entries: activity.list({ since: clock.now() - 30 * 86_400_000 }), suggestions: team.view().suggestions,
+      leads: leads.view().items.filter((l) => !l.answered), followups: followups.view().ready.length, now: clock.now(),
+    }),
+    view: () => ({
+      report: autopilot.report(), limits: limits.view(), ahead: ahead.view(), decisions: decisions.view(), second: second.view(),
+      agents: team.access().map((a) => ({ id: a.id, name: a.name, paused: a.paused })), busy: !!agentJobs?.running,
+    }),
+    /** About once a minute while Jarvis runs (server/index.js). */
+    async tick() { ahead.tick(); await limits.tick(); },
+  };
+  const autoDone = (out) => [out.ok ? 200 : 409, { ...out, ...autopilot.view() }];
+  const followDone = (out) => [out.ok ? 200 : 409, { ...out, ...followups.view() }];
+  const autoHandlers = {
+    'auto/get': async () => [200, { ok: true, ...autopilot.view() }],
+    'auto/rule': async (body) => autoDone(limits.set({ rule: body.rule, on: body.on })),
+    'auto/per-day': async (body) => autoDone(limits.set({ perDay: body.perDay ?? null })),
+    'auto/look': async () => autoDone(await ahead.look()),
+    'auto/job-save': async (body) => autoDone(ahead.save(body.job && typeof body.job === 'object' ? body.job : {})),
+    'auto/job-yes': async (body) => autoDone(ahead.approve(body.id)),
+    'auto/job-no': async (body) => autoDone(ahead.decline(body.id)),
+    'auto/job-on': async (body) => autoDone(ahead.toggle(body.id, body.on === true)),
+    'auto/job-remove': async (body) => autoDone(ahead.remove(body.id)),
+    'auto/learn': async () => autoDone(await decisions.learn()),
+    'auto/habit-yes': async (body) => autoDone(decisions.approve(body.id)),
+    'auto/habit-no': async (body) => autoDone(decisions.decline(body.id)),
+    'auto/habit-add': async (body) => autoDone(decisions.add(body.text)),
+    'auto/habit-remove': async (body) => autoDone(decisions.remove(body.id)),
+    'auto/second': async () => autoDone(await second.compare()),
+    'auto/second-use': async (body) => autoDone(second.use(body.at)),
+    'auto/second-undo': async () => autoDone(second.undo()),
+    'follow/list': async () => [200, { ok: true, ...followups.view() }],
+    'follow/check': async () => followDone(await followups.check()),
+    'follow/draft': async (body) => followDone(await followups.draft(body.id)),
+    'follow/save': async (body) => followDone(followups.save(body.id, body.text)),
+    'follow/never': async (body) => followDone(followups.never(body.id)),
+    'follow/allow': async (body) => followDone(followups.allow(body.address)),
+    'follow/send': async (body) => {
+      const sessionId = String(body.sessionId || '');
+      if (!sessionId) return [400, { ok: false, kind: 'bad' }];
+      const card = await followCard(sessionId, body.id, body.text, (draft) => approvals.propose(sessionId, draft));
+      return card.ok ? [200, { ok: true, actions: card.actions }] : followDone(card);
+    },
+  };
+  /**
+   * A follow-up's card, from the Leads tab or asked for by voice: checks everything again, then puts the usual approval
+   * card up. Nothing is sent here. `out` is the email tool's own answer, for Jarvis's brain.
+   */
+  async function followCard(sessionId, id, text, propose) {
+    const ready = await followups.readyToSend(id, text);
+    if (!ready.ok) return ready;
+    const meta = sessions.get(sessionId).meta;
+    notePeople(meta, [{ address: ready.address, name: ready.name }]);
+    try {
+      const out = await proposeEmailTool.run(ready.input, {
+        google: googleReader, session: meta, now: clock.now,
+        propose: (draft) => {
+          // The person who was checked, and nobody else.
+          if (draft.plan.to.join() !== ready.address) throw new Error('the follow-up card was for someone else');
+          const made = propose(draft);
+          if (made.action) followCards.set(made.action.id, ready.person);
+          return made;
+        },
+      });
+      const actions = (out.events || []).filter((e) => e.type === 'action').map((e) => e.action);
+      return actions.length ? { ok: true, actions, out } : { ok: false, kind: 'card' };
+    } catch (err) { return leadProblem(err); }
+  }
   const leadProblem = (err) => ({ ok: false, kind: err.kind === 'paused' ? 'paused' : err.kind === 'key' ? 'key' : String(err.kind || '').startsWith('google') ? err.kind : 'claude' });
   // ---- Feature 6: the website check. Looks only (GET/HEAD, certificate, public registry).
   const website = createWebsiteCheck({ root: businessRoot, business, fetchImpl: webFetch, certInfo, expiry: domainExpiry, render: webRender, now: clock.now, logs });
@@ -421,7 +620,8 @@ export function createApp({
       if (!businessRoot) return [409, { ok: false, kind: 'no-folder' }];
       memory.deleteAll();
       const out = deleteData(businessRoot);
-      for (const s of [business, leads, website, quotes, reminders, alerts]) s.reset?.();
+      for (const s of [business, leads, website, quotes, reminders, alerts, files, siteStore, team, agentJobs, followups, limits, ahead, decisions, second]) s?.reset?.();
+      followCards.clear();
       sessions.clear();
       logs.event?.({ type: 'privacy', state: 'deleted-everything', files: out.deleted, failed: out.failed });
       return [out.failed ? 500 : 200, { ok: !out.failed, kind: out.failed ? 'partly' : undefined }];
@@ -470,11 +670,34 @@ export function createApp({
       }
     },
   };
+  // ---- Your agents: the only way a saved agent is changed (this window's own page; the Origin is checked above).
+  const teamDone = (out) => [out.ok ? 200 : 409, { ...out, ...team.view() }];
+  const teamNote = (body) => (body.sessionId ? (text) => agentNote(String(body.sessionId), text) : null);
+  const teamHandlers = {
+    'team/get': async () => [200, { ok: true, ...team.view() }],
+    'team/save': async (body) => teamDone(team.save(body.agent && typeof body.agent === 'object' ? body.agent : {})),
+    'team/starters': async () => teamDone(team.addStarters()),
+    'team/remove': async (body) => teamDone(team.remove(body.id)),
+    'team/pause': async (body) => teamDone(team.pause(body.id)),
+    'team/resume': async (body) => teamDone(team.resume(body.id)),
+    'team/undo': async (body) => teamDone(team.undo(body.id)),
+    'team/approve': async (body) => teamDone(team.approve(body.id)),
+    'team/decline': async (body) => teamDone(team.decline(body.id)),
+    'team/run': async (body) => teamDone(team.run(body.id, body.brief, { onNote: teamNote(body) })),
+    'team/check': async (body) => teamDone(team.checkFacts({ result: body.result }, { onNote: teamNote(body) })),
+    'team/review': async () => teamDone(await team.review()),
+    'team/open': async (body) => {
+      const file = team.resultFile(body.result);
+      const opened = file ? await opener.path(file) : { ok: false };
+      return [opened.ok ? 200 : 409, { ok: !!opened.ok, kind: opened.ok ? undefined : 'gone' }];
+    },
+    'security/get': async () => [200, { ok: true, ...(await security()) }],
+  };
   const businessApi = createBusinessApi({
     business, envPath, logs, reload: () => reload(), brain: () => services.brain, webFetch, webRender, helpUrl,
     config: () => services.config,
     checks: () => (setupChecks === 'real' ? realChecks() : (setupChecks && typeof setupChecks === 'object' ? setupChecks : FAKE_CHECKS)),
-    features: { ...leadHandlers, ...websiteHandlers, ...quoteHandlers, ...privacyHandlers, ...businessFeatures },
+    features: { ...leadHandlers, ...websiteHandlers, ...quoteHandlers, ...privacyHandlers, ...teamHandlers, ...autoHandlers, ...businessFeatures },
   });
 
   function send(res, code, obj) {
@@ -498,6 +721,44 @@ export function createApp({
       });
       req.on('error', reject);
     });
+  }
+
+  function readBytes(req, max) {
+    return new Promise((resolve, reject) => {
+      let size = 0; const chunks = [];
+      req.on('data', (c) => {
+        size += c.length;
+        // Too big: stop keeping it, but let the rest arrive, so the page gets a clear answer
+        // rather than a broken connection.
+        if (size > max) { if (chunks.length) { chunks.length = 0; reject(Object.assign(new Error('too big'), { kind: 'too-big' })); } return; }
+        chunks.push(c);
+      });
+      req.on('end', () => { if (size <= max) resolve(Buffer.concat(chunks)); });
+      req.on('error', reject);
+    });
+  }
+
+  async function addFile(req, res) {
+    const origin = req.headers.origin;
+    if (!origin || !allowedOrigins.has(origin) || !/^application\/octet-stream\b/i.test(req.headers['content-type'] || '')) { send(res, 403, { error: 'forbidden' }); return; }
+    if (Number(req.headers['content-length']) > MAX_FILE_BYTES) {
+      // Let it arrive and throw it away, then answer: the page reads a clear answer, not a broken connection.
+      req.resume();
+      req.on('end', () => send(res, 413, { ok: false, kind: 'too-big' }));
+      return;
+    }
+    let name = '';
+    try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { /* left empty: refused below */ }
+    try {
+      const bytes = await readBytes(req, MAX_FILE_BYTES);
+      const out = await files.add(name, bytes);
+      send(res, 200, { ok: true, ...out });
+    } catch (err) {
+      const kind = ['too-big', 'too-many', 'unsupported', 'damaged', 'locked', 'scanned', 'empty', 'save'].includes(err.kind) ? err.kind : 'damaged';
+      // Never the file's name or contents in the log: only what kind of problem it was.
+      if (kind === 'damaged') logs.error('files', `a file could not be read (${String(err.message || '').slice(0, 80)})`);
+      if (!res.headersSent) send(res, kind === 'too-big' ? 413 : 200, { ok: false, kind, ...(err.advice ? { advice: err.advice } : {}) });
+    }
   }
 
   function serveStatic(req, res, urlPath) {
@@ -560,7 +821,19 @@ export function createApp({
     const saved = keep(() => memory.addTurn(meta.conversationId, { role: 'user', text }));   // saved on the Mac (AC-17)
     // What happened on a card since their last message (a click, a timeout) travels with this one.
     const notes = (meta.actionNotes || []).splice(0).map((n) => `(Note for Jarvis, from the approval card: ${n})`);
+    const agentNotes = (meta.agentNotes || []).splice(0);
+    for (const n of agentNotes) notes.push(`(Note for Jarvis, from an agent job: ${n})`);
+    // Jarvis has just asked about tomorrow's meetings: this message may be the answer, so Claude is told it was asked.
+    const tomorrow = alerts.tomorrowNote(body.sessionId, text);
+    if (tomorrow) notes.push(`(Note for Jarvis: ${tomorrow})`);
+    // Which earlier agent results exist (ids, roles, titles, times), so "make that into a Word document" can hand
+    // the right one on. Sent again only when the list has changed in this conversation.
+    let recent = null;
+    try { recent = agentJobs?.recentNote() || null; } catch { logs.error('agents', 'listing recent agent results failed'); }
+    if (recent && recent !== meta.recentAgents) { notes.push(`(Note for Jarvis: ${recent})`); meta.recentAgents = recent; }
     const replyId = convo.begin(text, [nowNote(), ...notes].join('\n'), saved);
+    // Has this reply read other people's text? Then it can't change agents or set-time jobs (server/tools/own-word.js).
+    const turn = { id: replyId, said: text, outside: agentNotes.length > 0 };
     const messages = convo.toMessages();
     const abort = new AbortController();
     // Cards made during this reply. If the reply is stopped, the page may never have shown them,
@@ -581,32 +854,57 @@ export function createApp({
     if (notice) emit(notice);
 
     let written = '';
+    // A short line Jarvis says itself in the middle of a reply (a screen task's progress): spoken and
+    // kept in the record like the rest of the reply.
+    const speak = (line) => {
+      const piece = `${written && !/\s$/.test(written) ? ' ' : ''}${line} `;
+      written += piece;
+      emit({ type: 'text', text: piece });
+    };
     try {
       // AC-55: the model picked in the window, but only from the allow-list (never a free string).
       const model = MODEL_CHOICES.includes(body.model) ? body.model : services.config.model;
       // Tools run here on the Mac; what they changed or found is shown on the page (pill, card,
       // source, email list). A Google look-up first tells the page what it is checking, and
       // whether anything has been said yet this turn (if not, the page says "Let me check.", AC-4).
+      // How much file text this reply has read so far (limits in server/tools/files.js).
+      const fileBudget = { used: 0 };
+      let calls = 0;
       const runTool = async (name, input) => {
         // Stopped: the rest of this reply's tool calls don't run (BUG-58).
-        if (abort.signal.aborted) return { result: 'Stopped: The owner interrupted.', isError: true };
+        if (abort.signal.aborted) return { result: 'Stopped: the owner interrupted.', isError: true };
         const tool = findTool(name);
         if (!tool) return { result: `There is no tool called ${name}.`, needsReply: true, isError: true };
         if (tool.lookup) emit({ type: 'lookup', what: tool.lookup, quiet: !written.trim() });
         // Tools get the Google reader, a way to put up a card, and the Activity record to read:
         // never the writer, and never a way to approve.
+        const propose = (draft) => {
+          const made = approvals.propose(body.sessionId, draft);
+          if (made.action) madeHere.push(made.action.id);
+          return made;
+        };
+        // Marked before it runs: a look-up that fails half-way may have shown something too.
+        if (READS_OUTSIDE.has(name)) turn.outside = true;
         const out = await tool.run(input, {
           store: memory, session: meta, newId: () => `p${++proposalNo}`, google: googleReader,
           reminders, now: clock.now,
-          propose: (draft) => {
-            const made = approvals.propose(body.sessionId, draft);
-            if (made.action) madeHere.push(made.action.id);
-            return made;
-          },
+          propose, turn,
           activity: { list: (o) => activity.list(o) },
           business: { leads, website },
+          files, fileBudget, opener,
+          // Screen tasks: page events, spoken progress, and this reply's stop (the owner interrupted).
+          screen, emit, say: speak, signal: abort.signal,
+          // Website jobs: the same page events, spoken lines and stop.
+          siteJobs, siteStore, siteCheck,
+          // Agents: started here, run in the background; the result comes back as a note with their next message.
+          agentJobs, team, security, autopilot, noteAgent: (text) => agentNote(body.sessionId, text),
+          followUpCard: (id, words) => followCard(body.sessionId, id, words, propose),
+          // Jarvis's own window: alert settings and quotes (server/tools/app.js).
+          settings: alertSettings, quotes,
         });
-        if (abort.signal.aborted) { dropUnseen(); return { result: 'Stopped: The owner interrupted.', isError: true }; }
+        if (out.outside) turn.outside = true;
+        if (abort.signal.aborted) { dropUnseen(); return { result: 'Stopped: the owner interrupted.', isError: true }; }
+        if (!out.isError) hudFeed.noteTool(name);         // the HUD's Activity panel: the kind of action only
         for (const ev of out.events || []) emit(ev);
         return out;
       };
@@ -615,10 +913,15 @@ export function createApp({
         messages,
         signal: abort.signal,
         onText: (delta) => { written += delta; emit({ type: 'text', text: delta }); },
-        facts: `${business.contextForPrompt()}\n\n${memory.factsForPrompt()}`,        // changes apply from the very next reply (AC-19)
+        // Changes apply from the very next reply (AC-19). The About your business notes come first; the
+        // added files' names follow the facts (names only: their contents are read with the file tools).
+        facts: [business.contextForPrompt(), team.forPrompt(), decisions.forPrompt(), second.forPrompt(), memory.factsForPrompt(), files.forPrompt()].filter(Boolean).join('\n\n'),
         runTool,
+        // The card's "Steps n/4": each finished Claude call of this reply (a number only).
+        onUsage: () => emit({ type: 'step', n: ++calls }),
       });
-      let said = result.text;
+      // Everything said in this reply, including any lines Jarvis said itself during a screen task.
+      let said = written.trim() ? written : result.text;
       if (result.stopReason === 'tool_limit') {
         // Safety cap (AC-47): Jarvis says plainly that it stopped; nothing carries on by itself.
         const piece = said && !/\s$/.test(said) ? ` ${CAP_LINE}` : CAP_LINE;
@@ -722,7 +1025,8 @@ export function createApp({
       const out = alerts.act(key, said);
       emit({ type: 'alert', kind: 'acted', result: out });
       if (!out.ok) return 'That one has already gone.';
-      return said === 'snooze' ? out.say : 'OK, dismissed.';
+      if (said === 'snooze') return out.say;
+      return key.startsWith('tomorrow|') ? 'OK. I’ll still give you a heads-up before each one.' : 'OK, dismissed.';
     });
   }
 
@@ -776,6 +1080,7 @@ export function createApp({
     } catch (err) {
       logs.error('memory', err.kind === 'save' ? err.message : 'could not forget');
       reply = 'I couldn’t change my memory just now. Your Mac may be low on space.';
+      if (isWindows(platform)) reply = windowsWording(reply);
       event = { type: 'memory', kind: 'failed' };
     }
     if (!meta.conversationId) meta.conversationId = memory.newConversationId();
@@ -811,8 +1116,8 @@ export function createApp({
   }
 
   async function handle(req, res) {
-    // Jarvis's page is never shown inside a frame of another page, so no other website can trick a
-    // click onto one of its buttons (for example Send on an approval card).
+    // Jarvis's page is never shown inside a frame of another page (BUG-72), so no other website can
+    // trick a click onto one of its buttons (for example Approve or Send on an approval card).
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
     try {
@@ -827,15 +1132,27 @@ export function createApp({
         send(res, 200, { ok: true, app: 'jarvis', online: await isOnline() });
         return;
       }
+      // The HUD panels: kinds, counts, times and status words only (server/hud.js). Read only.
+      if (req.method === 'GET' && url.pathname === '/api/hud') {
+        send(res, 200, hudData());
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/status') {
         send(res, 200, await status(url.searchParams.get('recheck') === '1'));
         return;
       }
 
+      // Adding a file (the Memory page's Files tab): the raw bytes, not JSON. Only from this Mac's
+      // own Jarvis page (the Origin must be there and be ours; another site can't send this type
+      // without the browser asking first, and Jarvis never says yes to that).
+      if (req.method === 'POST' && url.pathname === '/api/files/add') { await addFile(req, res); return; }
+
       if (req.method === 'POST') {
+        // Every request that does or changes something must come from Jarvis's own page: Chrome always
+        // sends the page's Origin on these fetches, so a missing one means another program or a trick
+        // (tester round 25). The Host is checked above as well.
         const origin = req.headers.origin;
         const isJson = /^application\/json\b/i.test(req.headers['content-type'] || '');
-        // Chrome always sends Origin on a POST, so a request without one isn't from Jarvis's page.
         if (!origin || !allowedOrigins.has(origin) || !isJson) { send(res, 403, { error: 'forbidden' }); return; }
         const body = await readJson(req, BIG_BODY[url.pathname]);
         switch (url.pathname) {
@@ -878,6 +1195,12 @@ export function createApp({
               services.brain.warm?.();
               services.voice.warm?.();
             }
+            // The window opened, came back to the front or the owner started talking: make sure Claude
+            // has Jarvis's fixed start cached (sent only if it may have expired; see brain.prime).
+            if (body?.prime) {
+              const model = MODEL_CHOICES.includes(body.model) ? body.model : services.config.model;
+              services.brain.prime?.({ model }).catch(() => {});
+            }
             send(res, 200, { ok: true });
             return;
           }
@@ -904,6 +1227,56 @@ export function createApp({
             send(res, 200, { ok: true, action: out.view, say: out.say, google: a.failure === 'google-login' ? 'login' : a.failure === 'google-permission' ? 'permission' : null });
             return;
           }
+          case '/api/screen/stop': {
+            // The Stop button or Esc in Jarvis's window, during a screen task or a website job.
+            send(res, 200, { ok: screen.stop() || !!siteJobs?.stop() || !!siteCheck?.stop() });
+            return;
+          }
+          case '/api/screen/browser': {
+            // Settings' "Open Jarvis's browser", so the owner can sign in to sites there.
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            send(res, 200, await screen.openBrowser());
+            return;
+          }
+          case '/api/screen/decide': {
+            // The owner's answer to a screen task's question ("I'm about to …. Okay?"): only from Jarvis's own
+            // page, which always sends its Origin (checked here as well as above), and only for the
+            // question waiting now. `answer` is what the owner said or typed, always classified in code
+            // (screen/answer.js) and never stored; there is no other way to answer. Nothing else can.
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            const answer = typeof body.answer === 'string' && body.answer.length <= 300 ? body.answer : null;
+            if (answer == null) { send(res, 400, { kind: 'bad' }); return; }
+            const how = body.how === 'voice' ? 'voice' : 'typed';
+            const qid = String(body.id || '').slice(0, 20);
+            // Website jobs' questions have ids starting with "w" ("Keep these changes. Okay?").
+            const result = qid.startsWith('w') ? (siteJobs ? siteJobs.decide(qid, { answer, how }) : false) : screen.decide(qid, null, { answer, how });
+            send(res, result ? 200 : 409, { ok: !!result, ...(result ? { result } : {}) });
+            return;
+          }
+          // ---- Website jobs: the sites list in Settings (only from Jarvis's own page, which sends its Origin)
+          case '/api/sites/list': {
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            send(res, 200, { sites: siteStore ? siteStore.list() : [], available: !!siteStore });
+            return;
+          }
+          case '/api/sites/add': {
+            // Copies the folder the owner picked into Jarvis's data folder (never changing the original).
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            if (sitesOff()) { send(res, 409, { ok: false, line: sitesOff() }); return; }
+            if (!siteStore) { send(res, 409, { ok: false, line: 'Websites aren’t available here.' }); return; }
+            if (siteJobs?.running || siteCheck?.running) { send(res, 409, { ok: false, line: 'Wait until the website job has finished.' }); return; }
+            const out = await siteStore.add(String(body.name || '').slice(0, 100), String(body.folder || '').slice(0, 1000));
+            send(res, out.ok ? 200 : 400, out);
+            return;
+          }
+          case '/api/sites/choose': {
+            // The Mac's folder picker; returns only the path the owner picked.
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            if (sitesOff()) { send(res, 409, { ok: false, line: sitesOff() }); return; }
+            if (!sites?.chooseFolder) { send(res, 409, { ok: false }); return; }
+            send(res, 200, await sites.chooseFolder());
+            return;
+          }
           case '/api/activity/list': {
             // The Activity page (AC-35): read only.
             const rows = activity.list().slice(0, 1000).map((e) => ({ id: e.id, kind: e.kind, at: e.proposedAt, ...activityRow(e), card: e.card }));
@@ -912,8 +1285,29 @@ export function createApp({
           }
           // ---- Step 4a: alerts, reminders and settings (all on this computer)
           case '/api/alerts/poll': {
-            // The spend chip is kept up to date by the same regular ask.
-            send(res, 200, { ...await alerts.poll(), spend: spend.view() });
+            // The spend chip is kept up to date by the same regular ask, and agent jobs' cards and finished lines
+            // come with it (silent in quiet hours, like alerts).
+            const out = await alerts.poll();
+            if (agentJobs) {
+              const quiet = inQuietHours(clock.now(), alertSettings.get());
+              out.alerts = [...out.alerts, ...agentJobs.views()];   // reminders and heads-ups stay on top (answered aloud)
+              out.announce = [...out.announce, ...[...agentJobs.takeAnnouncements(), ...team.takeAnnouncements()].map((a) => ({ ...a, silent: quiet, quiet }))];
+            }
+            send(res, 200, { ...out, spend: spend.view() });
+            return;
+          }
+          // ---- Agent jobs' cards: Stop, Open (the result file, with the opener), Dismiss. Only from Jarvis's own page.
+          case '/api/agents/stop':
+          case '/api/agents/open':
+          case '/api/agents/dismiss': {
+            if (!origin || !allowedOrigins.has(origin)) { send(res, 403, { error: 'forbidden' }); return; }
+            const id = String(body.id || '').slice(0, 40);
+            if (!agentJobs) { send(res, 409, { ok: false }); return; }
+            if (url.pathname === '/api/agents/stop') { send(res, 200, { ok: agentJobs.stop(id) }); return; }
+            if (url.pathname === '/api/agents/dismiss') { send(res, 200, { ok: agentJobs.dismiss(id) }); return; }
+            const file = agentJobs.resultPath(id);
+            const opened = file ? await opener.path(file) : { ok: false };
+            send(res, opened.ok ? 200 : 409, { ok: !!opened.ok });
             return;
           }
           case '/api/alerts/act': {
@@ -951,6 +1345,12 @@ export function createApp({
             const id = String(body.id || '');
             const out = url.pathname.endsWith('/undo') ? reminders.undoRemove(id) : reminders.remove(id);
             send(res, out ? 200 : 409, out ? { ok: true, reminder: reminderView(out, clock.now()) } : { kind: 'gone' });
+            return;
+          }
+          // Calendar and email headlines for the HUD (docs/hud-headlines-plan.md). A POST, so it carries
+          // Jarvis's own Origin (checked above for every POST; a browser sends none with a same-page GET).
+          case '/api/hud/calendar': {
+            send(res, 200, await headlines.view());
             return;
           }
           case '/api/settings/get': {
@@ -1027,6 +1427,13 @@ export function createApp({
               send(res, code, out);
               return;
             }
+            // The Files tab: the list, and removing a file (its copy, text and index).
+            if (url.pathname === '/api/files/list') { send(res, 200, { files: files.list() }); return; }
+            if (url.pathname === '/api/files/remove') {
+              const gone = files.remove(String(body.id || '').slice(0, 12));
+              send(res, gone ? 200 : 404, { ok: !!gone });
+              return;
+            }
             break;
         }
       }
@@ -1037,6 +1444,16 @@ export function createApp({
       if (!res.headersSent) send(res, 500, { error: 'server' });
       else res.end();
     }
+  }
+
+  /** GET /api/hud: kinds, counts, times and status words only (server/hud.js). */
+  function hudData() {
+    const t = clock.now();
+    return hudView({
+      now: t, tools: hudFeed.recent(), activity: activity.list(), reminders: reminders.all(),
+      facts: memory.listFacts().length, files: files.list().length, google: alerts.calendarState,
+      spendToday: daySpend.today(spend.view().total, t),
+    });
   }
 
   /** The Reminders page (AC-38): coming up, soonest first; earlier (dismissed or missed), newest first. */
@@ -1053,5 +1470,11 @@ export function createApp({
   // server/index.js reads the calendar every few minutes while Jarvis runs (meeting heads-ups).
   handle.alerts = alerts;
   handle.spend = spend;
+  handle.screen = screen;
+  handle.siteJobs = siteJobs;
+  handle.siteCheck = siteCheck;
+  handle.agentJobs = agentJobs;
+  handle.team = team;
+  handle.autopilot = autopilot;
   return handle;
 }

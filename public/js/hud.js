@@ -1,10 +1,10 @@
 // The main window's moving picture (ported from Jarvis Studio's filming view): one canvas for the
-// grid, halo, orb, radar and waveform, plus plain-HTML text panels updated by one 250 ms timer.
+// grid, halo, orb and waveform, plus the state word, the clock and the card, updated by one 250 ms timer.
 //
-// Real: the state (word, chip, orb, meter and its line in the event log), the orb's movement
-// (Jarvis's voice), the waveform (OUT = Jarvis, IN = the microphone), the clock, the running time and
-// the card's numbers, which the owner typed (hud-stats.js). Everything else is decoration from the fixed
-// lists below: never anything the owner said, anything from memory, or anything from the server.
+// Real: the state (word, chip, orb, meter), the orb's movement (Jarvis's voice), the waveform (OUT =
+// Jarvis, IN = the microphone), the clock, the session time and the card's numbers, which the owner typed
+// (hud-stats.js). The other panels (Today, Activity, Day dial, Health, Last job, Session) are filled by
+// js/hud-info.js from fixed wording (js/hud-data.js): never anything the owner said or anything from memory.
 //
 // Performance (audio first): no CSS filters, no canvas shadowBlur (glow comes from sprites drawn
 // once); the grid is drawn once per resize; hidden panels are neither updated nor drawn.
@@ -13,46 +13,24 @@ import { countUpParts, formatCount, easeOut, COUNT_UP_MS } from './hud-stats.js'
 
 // ------------------------------------------------------------------ the states (tested in Node)
 
-// What each conversation state shows: [word, mode, event-log line, look of the orb].
+// What each conversation state shows: [word, look of the orb].
 const STATES = {
-  idle: ['STANDBY', '01', 'STANDBY MODE ENGAGED', 'idle'],
-  listening: ['LISTENING', '02', 'INPUT CHANNEL OPEN', 'listening'],
-  speaking: ['SPEAKING', '03', 'VOICE OUTPUT ACTIVE', 'speaking'],
-  thinking: ['PROCESSING', '04', 'QUERY RECEIVED · PROCESSING', 'thinking'],
-  approval: ['APPROVAL', '05', 'HOLDING FOR YOUR YES', 'approval'],
-  offline: ['OFFLINE', '06', 'NO LINK · RETRYING', 'offline'],
-  problem: ['NO ANSWER', '07', 'QUERY RETURNED NO ANSWER', 'offline'],
-  paused: ['PAUSED', '08', 'MONTHLY LIMIT · PAID REQUESTS PAUSED', 'offline'],
+  idle: ['STANDBY', 'idle'],
+  listening: ['LISTENING', 'listening'],
+  speaking: ['SPEAKING', 'speaking'],
+  thinking: ['PROCESSING', 'thinking'],
+  approval: ['APPROVAL', 'approval'],
+  offline: ['OFFLINE', 'offline'],
+  problem: ['NO ANSWER', 'offline'],
+  paused: ['PAUSED', 'offline'],
 };
 const stateRow = (state) => STATES[state] || STATES.idle;
 
 /** The word on the card and its chip. */
 export const statusWord = (state) => stateRow(state)[0];
-/** "MODE 01" to "MODE 07". */
-export const modeLabel = (state) => `MODE ${stateRow(state)[1]}`;
-/** The event-log line when the state changes. */
-export const stateEvent = (state) => stateRow(state)[2];
 /** The orb's look: offline and "something went wrong" share one, as their words tell them apart. */
-export const lookFor = (state) => stateRow(state)[3];
+export const lookFor = (state) => stateRow(state)[1];
 
-// ------------------------------------------------------------------ decorative wording (fixed)
-
-const EVENTS = ['SUBSYSTEM 4 NOMINAL', 'ARRAY RECALIBRATED', 'PACKET 7F2A VERIFIED', 'THERMAL BALANCE OK', 'NODE 12 HANDSHAKE',
-  'SPECTRAL SWEEP COMPLETE', 'LATTICE STABLE', 'CACHE CYCLED', 'SIGNAL LOCK 99.4%', 'RELAY 3 SYNCHRONISED', 'FIELD VARIANCE 0.02',
-  'COOLANT LOOP NOMINAL'];
-const DIAG_STATUS = ['PASS', 'PASS', 'PASS', 'OK', 'SYNC'];
-// LOAD is decorative, but higher while Jarvis speaks or thinks.
-const LOAD = { idle: [6, 10], listening: [10, 15], speaking: [34, 52], thinking: [68, 86], approval: [10, 15], offline: [6, 10], problem: [6, 10] };
-const MATRIX = {
-  core: { v: 31.4, min: 29.5, max: 34, step: 0.3, fmt: (x) => `${x.toFixed(1)} °C`, bar: [27, 36] },
-  flux: { v: 0.982, min: 0.95, max: 0.999, step: 0.006, fmt: (x) => x.toFixed(3) },
-  sync: { v: 99.7, min: 98.9, max: 99.9, step: 0.2, fmt: (x) => `${x.toFixed(1)} %` },
-  shield: { v: 100, min: 94, max: 100, step: 2, fmt: (x) => `${x.toFixed(0)} %`, bar: [0, 100] },
-  buffer: { v: 64, min: 52, max: 78, step: 3, fmt: (x) => `${x.toFixed(0)} %` },
-  nodes: { v: 2048, min: 2040, max: 2048, step: 2, fmt: (x) => String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') },
-};
-
-const rand = (a, b) => a + Math.random() * (b - a);
 const pad = (n) => (n < 10 ? '0' : '') + n;
 
 // ------------------------------------------------------------------ the stats card
@@ -63,8 +41,8 @@ const VALUE_HOOKS = ['s1v', 's2v', 's3v', 's4v', 'pgv'];
 
 /**
  * Fill a stats card (the window's, or the editor's preview) from shownStats(): the owner's numbers, or,
- * with none, the standard readouts (big status word, LOAD / SYNC / RUNTIME). Filled rows move up
- * in order; no 4th stat = the decorative SYNC; no bar = no progress row; a bar value that isn't a
+ * with none, the standard readouts (big status word, STEPS / TODAY / SESSION). Filled rows move up
+ * in order; no 4th stat = today's spend; no bar = no progress row; a bar value that isn't a
  * percentage = text only, no bar. Labels show in upper case (CSS), values exactly as typed.
  */
 export function fillStatsCard(card, shown) {
@@ -128,102 +106,48 @@ export function fitStatsCard(card, finals = null) {
 // ------------------------------------------------------------------ text panels
 
 /**
- * The text panels inside `stage` (index.html #hudRoot). One 250 ms timer; skipped while the page is
- * hidden; panels that aren't displayed (narrow windows, chat open) are not updated.
- * @param opts.reduced   () => boolean, Reduce motion (4 times fewer updates, no fade-in)
- * @param opts.contacts  () => number of lit radar blips
+ * The clock, the session time, the state word and the card inside `stage` (index.html #hudRoot).
+ * One 250 ms timer, skipped while the page is hidden.
+ * @param opts.reduced   () => boolean, Reduce motion (no count-up)
  */
-export function createHudPanels(stage, { reduced, contacts }) {
+export function createHudPanels(stage, { reduced }) {
   const q = (name) => stage.querySelector(`[data-h="${name}"]`);
-  const shown = (el) => !!el && el.offsetWidth > 0;
   const openedAt = Date.now();
-  let shownState = null, tickN = 0, lastSec = -1, tagI = 0;
-  const matrix = Object.fromEntries(Object.entries(MATRIX).map(([k, m]) => [k, { ...m }]));
-  const mkeys = Object.keys(matrix);
-
-  function addLine(list, cells, max) {
-    const li = document.createElement('li');
-    for (const c of cells) { const s = document.createElement('span'); s.textContent = c; li.append(s); }
-    if (!reduced()) li.className = 'new';
-    list.append(li);
-    while (list.children.length > max) list.firstChild.remove();
-  }
-  const stamp = () => { const s = Math.floor((Date.now() - openedAt) / 1000); return `+${pad(Math.floor(s / 60) % 100)}:${pad(s % 60)}`; };
-  const addEvent = (text) => { if (shown(q('events'))) addLine(q('events'), [stamp(), text], 7); };
-  function addDiag() {
-    if (!shown(q('diag'))) return;
-    const hex = `0x${Math.floor(Math.random() * 65536).toString(16).toUpperCase().padStart(4, '0')}`;
-    const st = DIAG_STATUS[Math.floor(Math.random() * DIAG_STATUS.length)];
-    addLine(q('diag'), [hex, st, Math.random() < 0.5 ? rand(0.9, 1).toFixed(3) : rand(10, 99).toFixed(2)], 6);
-  }
-  function stepMatrix() {
-    const key = mkeys[Math.floor(Math.random() * mkeys.length)], m = matrix[key];
-    const el = stage.querySelector(`[data-v="${key}"]`);
-    if (!shown(el)) return;
-    m.v = Math.min(m.max, Math.max(m.min, m.v + (Math.random() * 2 - 1) * m.step));
-    el.textContent = m.fmt(m.v);
-    const bar = stage.querySelector(`[data-b="${key}"]`);
-    if (bar && m.bar) bar.style.width = `${Math.round(((m.v - m.bar[0]) / (m.bar[1] - m.bar[0])) * 100)}%`;
-  }
+  let shownState = null, lastSec = -1;
   const set = (name, text) => { const el = q(name); if (el) el.textContent = text; };
   const card = q('card');
   let finals = null, countRaf = 0;   // the stats' typed values while they count up
 
   function tick() {
     if (document.hidden) return;
-    tickN++;
     const now = new Date(), s = now.getSeconds();
-    if (s !== lastSec) {
-      lastSec = s;
-      set('hhmm', `${pad(now.getHours())}:${pad(now.getMinutes())}`);   // time only, never a date
-      set('ss', `:${pad(s)}`);
-      const r = Math.floor((Date.now() - openedAt) / 1000);
-      const runtime = `${pad(Math.floor(r / 3600))}:${pad(Math.floor(r / 60) % 60)}:${pad(r % 60)}`;
-      set('runtime', runtime); set('runtime2', runtime);
-    }
-    const slow = reduced() ? 4 : 1;
-    if (tickN % (5 * slow) === 0) stepMatrix();
-    if (tickN % (11 * slow) === 0) addEvent(EVENTS[Math.floor(Math.random() * EVENTS.length)]);
-    if (tickN % (3 * slow) === 0) addDiag();
-    if (tickN % (8 * slow) === 0) {
-      if (shown(q('azi'))) { set('azi', rand(110, 126).toFixed(1)); set('ele', rand(11, 14).toFixed(1)); }
-      if (shown(q('coreV'))) { set('coreV', rand(0.96, 0.99).toFixed(2)); set('field', rand(1, 1.04).toFixed(2)); }
-      set('sync2', rand(99.5, 99.9).toFixed(1));
-    }
-    if (tickN % 2 === 0 && shownState) { const [a, b] = LOAD[shownState] || LOAD.idle; set('load', pad(Math.round(rand(a, b)))); }
-    if (tickN % 4 === 0 && shown(q('contacts'))) set('contacts', String(Math.max(1, contacts())));
-    const tags = q('tags');
-    if (!reduced() && tickN % 28 === 0 && shown(tags)) {
-      tags.children[tagI].className = ''; tagI = (tagI + 1) % tags.children.length; tags.children[tagI].className = 'on';
-    }
+    if (s === lastSec) return;
+    lastSec = s;
+    set('hhmm', `${pad(now.getHours())}:${pad(now.getMinutes())}`);
+    set('ss', `:${pad(s)}`);
+    const r = Math.floor((Date.now() - openedAt) / 1000);
+    const session = `${pad(Math.floor(r / 3600))}:${pad(Math.floor(r / 60) % 60)}:${pad(r % 60)}`;
+    set('runtime', session); set('runtime2', session);
   }
 
   return {
-    /** Fill the logs that are showing and still empty (at the start, or a window made wider). */
-    fill() {
-      if (shown(q('events')) && !q('events').children.length) for (let i = 0; i < 5; i++) addEvent(EVENTS[i * 2]);
-      if (shown(q('diag')) && !q('diag').children.length) for (let i = 0; i < 6; i++) addDiag();
-    },
     start() {
-      this.fill();
       tick();
       setInterval(tick, 250);
     },
-    /** The word, mode, chip and meter change at once; the event log gets a line. */
-    setState(state, logIt = true) {
+    /** The word, chip and meter change at once. */
+    setState(state) {
       if (state === shownState) return;
       shownState = state;
       const word = q('word');
       word.textContent = statusWord(state);
       word.dataset.s = state;
       q('meter').dataset.s = state;
-      set('mode', modeLabel(state));
       q('chip').dataset.s = state;                        // with numbers on the card, the state is the small chip
       set('chipWord', statusWord(state));
-      if (logIt) addEvent(stateEvent(state));
     },
     /**
-     * The owner's numbers (shownStats()): when the window opens, and while he edits them. With countUp,
+     * The owner's numbers (shownStats()): when the window opens, and while the owner edits them. With countUp,
      * they wait at zero (and the bar empty) for startCountUp().
      */
     setStats(shown, { countUp = false } = {}) {
@@ -293,9 +217,9 @@ const clamp01 = (a) => (a > 1 ? 1 : a < 0 ? 0 : a);
 const rgba = (c, a) => `rgba(${c},${clamp01(a).toFixed(3)})`;
 
 /**
- * Draws the orb, its halo, the grid, radar and waveform on one canvas.
- * setState(look) · setLayout({ w, h, cx, cy, R, orb, radar, wave, instant }) ·
- * draw(dt, { orb, out, inn }, reduced) · lighten() · contacts()
+ * Draws the orb, its halo, the grid and the waveform on one canvas.
+ * setState(look) · setLayout({ w, h, cx, cy, R, orb, wave, instant }) ·
+ * draw(dt, { orb, out, inn }, reduced) · lighten()
  */
 export function HudEngine(canvas) {
   const ctx = canvas.getContext('2d');
@@ -304,15 +228,13 @@ export function HudEngine(canvas) {
   const cache = document.createElement('canvas'), cctx = cache.getContext('2d');
   const P = copyLook(LOOKS.idle);
   let T = copyLook(LOOKS.idle);
-  const ph = { spin: 0, sw: 0, j: 0, v: 0, scan: 0, orb: 0, radar: 0, t: 0, rot: 0 };
+  const ph = { spin: 0, sw: 0, j: 0, v: 0, scan: 0, orb: 0, t: 0, rot: 0 };
   const NT = 120, spec = new Float32Array(NT);
   const ripples = [];
   let prevLvl = 0, lastRipple = 0, clock = 0;
   let parts = [];
   const NW = 90, outH = new Float32Array(NW), inH = new Float32Array(NW);
   let head = 0, acc = 0, mOut = 0, mIn = 0;
-  const newBlip = () => ({ a: Math.random() * TAU, d: 0.25 + Math.random() * 0.65, life: 0 });
-  const blips = Array.from({ length: 5 }, newBlip);
 
   // Glow comes from small pre-drawn sprites, never from filters or shadowBlur.
   function sprite(px, stops) {
@@ -389,7 +311,6 @@ export function HudEngine(canvas) {
   }
 
   function stroke(a, w) { ctx.strokeStyle = `rgba(${CY},${(a > 1 ? 1 : a < 0 ? 0 : a).toFixed(3)})`; ctx.lineWidth = w; }
-  function circle(cx, cy, r) { ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke(); }
 
   // ---- the halo
 
@@ -474,7 +395,7 @@ export function HudEngine(canvas) {
     }
   }
 
-  /** Waiting for his yes: one closed ring, held by four corner brackets, standing still. */
+  /** Waiting for the owner's yes: one closed ring, held by four corner brackets, standing still. */
   function drawLock(cx, cy, R) {
     ctx.beginPath(); ctx.arc(cx, cy, R * 1.24, 0, TAU);
     glowStroke(ink.light, 0.8 * P.lock, 2 * dpr);
@@ -519,40 +440,6 @@ export function HudEngine(canvas) {
     ctx.globalAlpha = 1;
   }
 
-  function drawRadar(dt, reduced) {
-    const b = L.radar, cx = (b.x + b.w / 2) * dpr, cy = (b.y + b.h / 2) * dpr, r = (Math.min(b.w, b.h) / 2) * dpr - dpr, px = Math.max(1, dpr);
-    if (r < 4) return;
-    ctx.globalAlpha = 1;
-    stroke(0.45, px); circle(cx, cy, r);
-    stroke(0.2, px); circle(cx, cy, r * 0.66); circle(cx, cy, r * 0.33);
-    ctx.beginPath(); ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy); ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r); ctx.stroke();
-    stroke(0.5, px); ctx.beginPath();
-    for (let i = 0; i < 36; i++) {
-      const a = i * 0.1745, l = i % 9 === 0 ? r * 0.1 : r * 0.05;
-      ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); ctx.lineTo(cx + Math.cos(a) * (r - l), cy + Math.sin(a) * (r - l));
-    }
-    ctx.stroke();
-    const sw = reduced ? -0.8 : ph.radar % TAU, n = 16;
-    for (let i = 0; i < n; i++) {
-      ctx.fillStyle = `rgba(${CY},${(0.22 * (1 - i / n)).toFixed(3)})`;
-      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, sw - (i + 1) * 0.06, sw - i * 0.06); ctx.closePath(); ctx.fill();
-    }
-    stroke(0.9, px * 1.4); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(sw) * r, cy + Math.sin(sw) * r); ctx.stroke();
-    for (let i = 0; i < blips.length; i++) {
-      const bp = blips[i];
-      if (!reduced) {
-        const diff = (((sw - bp.a) % TAU) + TAU) % TAU;
-        if (diff < 0.12 && bp.life < 0.5) bp.life = 1;
-        bp.life = Math.max(0, bp.life - dt * 0.32);
-        if (bp.life === 0 && Math.random() < 0.002) { blips[i] = newBlip(); continue; }
-      } else bp.life = 0.6;
-      if (bp.life <= 0) continue;
-      const bx = cx + Math.cos(bp.a) * bp.d * r, by = cy + Math.sin(bp.a) * bp.d * r, bs = 9 * dpr;
-      ctx.globalAlpha = bp.life; ctx.drawImage(palette.cyan.dot[2], bx - bs / 2, by - bs / 2, bs, bs);
-    }
-    ctx.globalAlpha = 1;
-  }
-
   // Waveform: OUT = Jarvis's voice (playback level), IN = the microphone level. Newest on the right.
   function drawWave(dt, out, inn, reduced) {
     const b = L.wave;
@@ -588,7 +475,7 @@ export function HudEngine(canvas) {
   }
 
   /**
-   * @param orb  Jarvis's voice as the orb shows it (a soft made-up movement while his voice is muted)
+   * @param orb  Jarvis's voice as the orb shows it (a soft made-up movement while the owner's voice is muted)
    * @param out  Jarvis's voice on the OUT trace   @param inn  the microphone on the IN trace
    */
   function draw(dt, { orb: lvl, out, inn }, reduced) {
@@ -600,7 +487,7 @@ export function HudEngine(canvas) {
     for (const key of ['cx', 'cy', 'R']) orb[key] += (L.orb[key] - orb[key]) * glide;
     clock += dt;
     ph.spin += dt * P.spin * m; ph.sw += dt * P.swirl * m * 1.6; ph.j += dt * m; ph.v += dt * 3 * m;
-    ph.scan += dt * 2.4 * m; ph.orb += dt * 1.3 * m; ph.radar += dt * 1.57 * m;
+    ph.scan += dt * 2.4 * m; ph.orb += dt * 1.3 * m;
     ph.t += dt * m; ph.rot += dt * 0.03 * m;                 // the halo's breathing and the ribbon's slow turn
     for (let i = 0; i < NT; i++) {
       const j = Math.min(i, NT - i);
@@ -625,7 +512,6 @@ export function HudEngine(canvas) {
       drawHalo(cx, cy, R, lvl, reduced);
       drawOrb(cx, cy, R, lvl, reduced);
     }
-    if (L.radar) drawRadar(dt, reduced);
     drawWave(dt, out, inn, reduced);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   }
@@ -646,7 +532,6 @@ export function HudEngine(canvas) {
     },
     /** Frames are taking too long: 30% fewer particles, same look. */
     lighten() { density = Math.max(0.4, density * 0.7); makeParticles(Math.round(parts.length * 0.7)); },
-    contacts: () => blips.filter((b) => b.life > 0.05).length,
     draw,
   };
 }

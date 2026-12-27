@@ -5,7 +5,7 @@
 //
 // It answers the read methods Jarvis uses with made-up events and emails, the same shape as
 // Google's answers:
-//   calendar events list        every day: standup 09:30 (his), lunch with Sara 13:00 (his, repeats
+//   calendar events list        every day: standup 09:30 (the owner's), lunch with Sara 13:00 (the owner's, repeats
 //                               daily, Sara invited), design review 15:00 (Ali's meeting), "Focus time"
 //                               16:30 (marked free); an all-day birthday on day one
 //   calendar events get         one of those, or one Jarvis added
@@ -14,14 +14,14 @@
 //                               expired login; "rfc822msgid:" finds an email Jarvis sent or drafted
 //   gmail users messages get    the email (metadata or full text)
 // And the write methods, which only record what they were asked, one JSON line each, in the file
-// named by FAKE_GWS_RECORD (default data/test-mode/fake-gws-writes.jsonl), so tests can count them:
+// named by FAKE_GWS_RECORD (default business-data/test-mode/fake-gws-writes.jsonl), so tests can count them:
 //   calendar events insert / patch / delete, gmail users messages send, gmail users drafts create
 // A sent email whose subject contains "send fails" is recorded, then this process ends without an
 // answer: an unknown result after the send went through (Jarvis must check, not send again).
 // Anything else fails like gws does for bad arguments (exit 3).
 // Test mode (Step 4a): with FAKE_GWS_SOON_AT (a time in ms, set by the server) the calendar also has
 // meetings a few minutes after it, so heads-ups can be seen: "Call with Ali" 12 minutes after, with a
-// Google Meet link and four guests; "Budget sync" 15 minutes after, which he declined; "Coffee with
+// Google Meet link and four guests; "Budget sync" 15 minutes after, which the owner declined; "Coffee with
 // Sara" 40 minutes after, at a café. JARVIS_TEST_NOW_OFFSET_MS moves this stand-in's "now" with the
 // server's test clock.
 
@@ -109,11 +109,24 @@ const LEAD_EMAILS = {
 };
 // The owner's reply to Chris, sent 10 hours after his email.
 const SENT = { sentreply1: { threadId: '18f0a1b2c3d4e5f6', ago: 40 * HOUR, from: 'Sam Taylor <sam@example.com>', subject: 'Re: Bathroom fitting enquiry', messageId: '<reply.chris@example.com>', text: 'Hi Chris, happy to. Thursday?' } };
+// Follow-ups (server/autopilot/followups.js): emails the owner sent days ago. Nadia never answered; Omar said no; Sara has
+// lunch in the calendar; Leah answered from another address in the same conversation. Only found by the follow-up searches.
+const DAY = 24 * HOUR;
+const QUIET = {
+  quietsent1: { threadId: 'quiet1', ago: 6 * DAY, from: 'Sam Taylor <sam@example.com>', to: 'Nadia Green <nadia@example.org>', subject: 'Your quote for the new shower', messageId: '<q1@example.com>', text: 'Hi Nadia,\n\nHere is the quote we talked about: £640 fitted. Shall I book you in?\n\nSam' },
+  quietsent2: { threadId: 'quiet2', ago: 8 * DAY, from: 'Sam Taylor <sam@example.com>', to: 'Omar Bell <omar@example.org>', subject: 'Quote for the radiators', messageId: '<q2@example.com>', text: 'Hi Omar,\n\nThe quote for three radiators is £720. Want to go ahead?\n\nSam' },
+  quietsent3: { threadId: 'quiet3', ago: 5 * DAY, from: 'Sam Taylor <sam@example.com>', to: 'Sara Lane <sara@example.com>', subject: 'Quote for your kitchen tap', messageId: '<q3@example.com>', text: 'Hi Sara, the quote is £95. Shall I come on Tuesday? Sam' },
+  quietsent4: { threadId: 'quiet4', ago: 7 * DAY, from: 'Sam Taylor <sam@example.com>', to: 'Leah Fox <leah@example.net>', subject: 'Quote for the boiler service', messageId: '<q4@example.com>', text: 'Hi Leah, the boiler service is £85. Shall I book it? Sam' },
+};
+const QUIET_REPLIES = {
+  quietreply2: { threadId: 'quiet2', ago: 7 * DAY, from: 'Omar Bell <omar@example.org>', subject: 'Re: Quote for the radiators', messageId: '<r2@example.org>', text: 'Thanks, but we have gone with someone else.' },
+  quietreply4: { threadId: 'quiet4', ago: 6 * DAY, from: 'Leah at work <leah.fox@work.example>', subject: 'Re: Quote for the boiler service', messageId: '<r4@work.example>', text: 'Yes please, Friday is good.' },
+};
 
 function message(id, format) {
-  const e = EMAILS[id] || LEAD_EMAILS[id] || SENT[id];
+  const e = EMAILS[id] || LEAD_EMAILS[id] || SENT[id] || QUIET[id] || QUIET_REPLIES[id];
   if (!e) apiError(404, 'Requested entity was not found.', 'NOT_FOUND');
-  const headers = [{ name: 'From', value: e.from }, { name: 'Subject', value: e.subject }, { name: 'To', value: 'Sam Taylor <sam@example.com>' },
+  const headers = [{ name: 'From', value: e.from }, { name: 'Subject', value: e.subject }, { name: 'To', value: e.to || 'Sam Taylor <sam@example.com>' },
     { name: 'Date', value: new Date(now - e.ago).toUTCString() }, { name: 'Message-ID', value: e.messageId }];
   const base = { id, threadId: e.threadId || id, labelIds: SENT[id] ? ['SENT'] : ['UNREAD', 'IMPORTANT', 'INBOX'], snippet: e.text.replace(/\s+/g, ' ').slice(0, 120).replace(/'/g, '&#39;'), internalDate: String(now - e.ago) };
   if (format === 'metadata') return { ...base, payload: { headers } };
@@ -228,12 +241,16 @@ switch (method) {
       const sent = writes().filter((w) => w.method === 'gmail users messages send' || w.method === 'gmail users drafts create')
         .filter((w) => (readRaw(w.body?.raw || w.body?.message?.raw).headers['message-id'] || '').toLowerCase().replace(/[<>]/g, '') === msgid[1]);
       ids = sent.map((w, i) => `sent${i}`);
-    } else if (q.includes('in:sent')) ids = Object.keys(SENT).filter((id) => !/to:/.test(q) || q.includes('chris@example.net'));
+    } else if (q.includes('in:sent') && q.includes('older_than:')) ids = Object.keys(QUIET);
+    else if (q.includes('in:anywhere -in:sent')) ids = Object.keys(QUIET_REPLIES);
+    else if (q.startsWith('in:sent to:') && Object.values(QUIET).some((e) => q.includes(/<(.+)>/.exec(e.to)[1]))) ids = Object.keys(QUIET).filter((id) => q.includes(/<(.+)>/.exec(QUIET[id].to)[1]));
+    else if (/(^|in:anywhere )from:\S+\.\S/.test(q)) ids = Object.entries({ ...QUIET_REPLIES, ...EMAILS }).filter(([, e]) => `${/<(.+)>/.exec(e.from)[1]}`.endsWith(/from:(\S+)/.exec(q)[1])).map(([id]) => id);
+    else if (q.includes('in:sent')) ids = Object.keys(SENT).filter((id) => !/to:/.test(q) || q.includes('chris@example.net'));
     else if (q.includes('in:inbox')) ids = [...Object.keys(EMAILS), ...Object.keys(LEAD_EMAILS)];
     else if (q.includes('is:unread')) ids = Object.keys(EMAILS);
     else if (/\bali\b|invoice/.test(q)) ids = ['18f0a1b2c3d4e5f1'];
     else if (/\bsara\b/.test(q)) ids = ['18f0a1b2c3d4e5f2'];
-    out(ids.length ? { messages: ids.map((id) => ({ id, threadId: SENT[id]?.threadId || id })), resultSizeEstimate: ids.length } : { resultSizeEstimate: 0 });
+    out(ids.length ? { messages: ids.map((id) => ({ id, threadId: (SENT[id] || QUIET[id] || QUIET_REPLIES[id])?.threadId || id })), resultSizeEstimate: ids.length } : { resultSizeEstimate: 0 });
     break;
   }
   case 'gmail users messages get':

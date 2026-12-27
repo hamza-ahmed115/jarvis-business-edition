@@ -237,6 +237,11 @@ export function createBusinessPage({ root, tabs: extraTabs = [], onClose = () =>
       await show(id);
       sheet.querySelector('[aria-selected="true"]')?.focus();
     },
+    /** Something was changed by voice: draw this tab again if it is showing, unless the owner is typing in it. */
+    async refresh(id) {
+      if (root.hidden || tab !== id || sheet.querySelector('.agentform, [data-brief]')) return;
+      await show(id);
+    },
     get visible() { return !root.hidden; },
   };
   return api;

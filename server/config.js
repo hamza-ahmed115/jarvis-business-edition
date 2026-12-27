@@ -8,7 +8,15 @@ import { fileURLToPath } from 'node:url';
 export const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Business Edition keeps everything it stores in business-data/ (ignored by git), so it never
 // reads, mixes with or deletes anything in data/ (the personal edition's folder on the same Mac).
-export const DATA_DIR_NAME = 'business-data';
+// The personal edition is the same code plus one file, personal-edition.json: with it Jarvis keeps
+// using data/ and port 8765. The give-away build never copies that file. JARVIS_EDITION=customer
+// ignores it (the tests set this, so they always check what customers get).
+export function isPersonalEdition(env = process.env, file = path.join(PROJECT_DIR, 'personal-edition.json')) {
+  if (env.JARVIS_EDITION === 'customer') return false;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).personal === true; } catch { return false; }
+}
+const PERSONAL = isPersonalEdition();
+export const DATA_DIR_NAME = PERSONAL ? 'data' : 'business-data';
 export const DATA_DIR = path.join(PROJECT_DIR, DATA_DIR_NAME);
 
 function clean(value) {
@@ -21,7 +29,8 @@ function clean(value) {
 // Defaults chosen for quick, natural voice replies. All can be changed in .env.
 export const DEFAULTS = {
   // 8766, so the Business Edition can run beside the personal edition (8765) on the same Mac.
-  port: 8766,
+  port: PERSONAL ? 8765 : 8766,
+  chromePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   // The owner chose speed for talking (2026-11-15): Claude Haiku 5.5 with thinking switched off.
   // JARVIS_MODEL=claude-opus-5-5 in .env switches back; the request adapts (server/brain.js).
   model: 'claude-haiku-5-5',
@@ -68,13 +77,14 @@ export function readConfig(env = process.env) {
     openBrowser: env.JARVIS_NO_BROWSER !== '1',
     // Where the Google Workspace command-line tool is ('' = ~/.local/bin/gws, then the PATH).
     gwsPath: clean(env.GWS_PATH),
+    // Google Chrome, for Jarvis's own browser window (server/screen/chrome-hands.js).
+    chromePath: DEFAULTS.chromePath,
   };
 }
 
-// ---- Business Edition (Feature 9): the "Want help setting this up for your business?" link.
+// ---- Business Edition (Feature 9): the "Need help?" link to the support community.
 // Not secret, so it lives in business-edition.json beside the code, not in .env. Only an https
 // address is used; anything else hides the link.
-export const PLACEHOLDER_HELP_URL = 'https://example.com/replace-with-your-website';
 export function readHelpUrl(file = path.join(PROJECT_DIR, 'business-edition.json')) {
   try {
     const url = String(JSON.parse(fs.readFileSync(file, 'utf8')).helpUrl || '').trim();

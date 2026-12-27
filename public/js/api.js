@@ -33,7 +33,7 @@ export function onActionEvent(fn) { actionListener = fn; }
 let forgetTicks = () => null;
 export function setForgetTicks(fn) { forgetTicks = fn; }
 
-// Step 4a: reminder notes (reminder) and alert changes made by his words (alert) in a reply stream.
+// Step 4a: reminder notes (reminder) and alert changes made by the owner's words (alert) in a reply stream.
 let alertListener = null;
 export function onAlertEvent(fn) { alertListener = fn; }
 // The alert on top of the screen: every message carries its key, so "done" or "snooze" answers it
@@ -44,6 +44,22 @@ export function setAlertTop(fn) { alertTop = fn; }
 let spendListener = null;
 export function onSpendEvent(fn) { spendListener = fn; }
 
+// Screen tasks: progress, Jarvis's questions and the end, from a reply stream (screen); { kind: 'closed' }
+// when that stream ends, so the window never shows a task as running after its reply is gone.
+let screenListener = null;
+export function onScreenEvent(fn) { screenListener = fn; }
+// Website jobs: the before and after pictures (site, kind 'preview'), cleared when the job or its reply ends.
+let siteListener = null;
+export function onSiteEvent(fn) { siteListener = fn; }
+
+// Jarvis using its own window because the owner asked: open or close a page, or draw one again after a change (page).
+let pageListener = null;
+export function onPageEvent(fn) { pageListener = fn; }
+
+// The card's "Steps n/4": each finished Claude call of the reply being written (a number only).
+let stepListener = null;
+export function onStepEvent(fn) { stepListener = fn; }
+
 function post(path, body, signal) {
   return fetch(path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body), signal });
 }
@@ -52,6 +68,30 @@ export async function getStatus(recheck = false) {
   const res = await fetch(`/api/status${recheck ? '?recheck=1' : ''}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`status ${res.status}`);
   return res.json();
+}
+
+/** The HUD panels' data: kinds, counts, times and status words only (server/hud.js). null if unreachable. */
+export async function getHud() {
+  try {
+    const res = await fetch('/api/hud', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+/** What the HUD shows when the headlines can't be had: nothing, and no word about Google. */
+export const NO_HEADLINES = Object.freeze({ state: 'unknown', names: false, events: [], unread: null, more: false, senders: [] });
+/**
+ * The HUD's calendar and email headlines (docs/hud-headlines-plan.md): today's meetings (name, start,
+ * end) and the important-unread count with up to 3 senders; names only when Settings allows. A POST,
+ * so Chrome sends Jarvis's Origin, which the server requires. Reading email can take a few seconds.
+ */
+export async function hudCalendarFeed() {
+  try {
+    const res = await fetch('/api/hud/calendar', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store', signal: AbortSignal.timeout(45000),
+    });
+    return res.ok ? await res.json() : NO_HEADLINES;
+  } catch { return NO_HEADLINES; }
 }
 
 export async function getHealth() {
@@ -81,6 +121,7 @@ export const brain = {
       return { error: signal?.aborted ? 'aborted' : 'server-down' };
     }
     if (!res.ok || !res.body) return { error: 'service' };
+    stepListener?.(0);                       // a new reply: no Claude calls yet
     const reader = res.body.getReader();
     // An interruption aborts this stream; that is expected, not a problem to log.
     reader.closed?.catch(() => {});
@@ -100,6 +141,10 @@ export const brain = {
       else if (ev.type === 'action') actionListener?.(ev.action);
       else if (ev.type === 'reminder' || ev.type === 'alert') alertListener?.(ev);
       else if (ev.type === 'spend') spendListener?.(ev.view);
+      else if (ev.type === 'screen') screenListener?.(ev);
+      else if (ev.type === 'site') siteListener?.(ev);
+      else if (ev.type === 'page') pageListener?.(ev);
+      else if (ev.type === 'step' && Number.isInteger(ev.n)) stepListener?.(ev.n);
     };
     try {
       for (;;) {
@@ -115,6 +160,9 @@ export const brain = {
       handle(buf);   // a last line without a newline
     } catch {
       return { error: signal?.aborted ? 'aborted' : 'offline' };
+    } finally {
+      screenListener?.({ kind: 'closed' });
+      siteListener?.({ kind: 'clear', reason: 'reply-ended' });
     }
     return outcome;
   },
@@ -124,7 +172,7 @@ export const brain = {
   },
 
   timing(ms, kind, voice, parts) {
-    // Numbers only, plus which listening heard the turn ('flux' or 'chrome'): never his words.
+    // Numbers only, plus which listening heard the turn ('flux' or 'chrome'): never the owner's words.
     post('/api/timing', { ms, kind, voice, ears: parts?.ears, parts }).catch(() => {});
   },
 
@@ -136,9 +184,13 @@ export const brain = {
     post('/api/event', typeof ms === 'number' ? { type, ms } : { type }).catch(() => {});
   },
 
-  /** He has started talking: the server readies its connections to Claude and the voice (free). */
+  /**
+   * The owner has started talking, or the window opened or came back to the front: the server readies its
+   * connections to Claude and the voice (free), and makes sure Claude still has Jarvis's fixed
+   * instructions cached (a fraction of a cent, and only when that may have expired).
+   */
   warm() {
-    post('/api/warm', {}).catch(() => {});
+    post('/api/warm', { prime: true, ...(chosenModel ? { model: chosenModel } : {}) }).catch(() => {});
   },
 };
 
@@ -169,6 +221,25 @@ export const memoryApi = {
 };
 
 /**
+ * The Memory page's Files tab. `add(file)` sends the file's bytes as they are (not JSON); the server
+ * reads it on this Mac. Each resolves the server's answer, or { error } / { ok: false, kind }.
+ */
+export const filesApi = {
+  list: () => post('/api/files/list', {}).then(async (r) => (r.ok ? r.json() : { error: 'service' })).catch(() => ({ error: 'server-down' })),
+  remove: (id) => post('/api/files/remove', { id }).then(async (r) => (r.ok ? r.json() : { error: r.status === 404 ? 'missing' : 'service' })).catch(() => ({ error: 'server-down' })),
+  async add(file) {
+    try {
+      const res = await fetch('/api/files/add', {
+        method: 'POST', body: file,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
+      });
+      const data = await res.json().catch(() => ({}));
+      return res.status === 413 ? { ok: false, kind: 'too-big' } : data.ok !== undefined ? data : { ok: false, kind: 'damaged' };
+    } catch { return { ok: false, kind: 'server-down' }; }
+  },
+};
+
+/**
  * An approval card's button (AC-32): decision 'approve' | 'draft' | 'retry' | 'cancel'.
  * Resolves { action, say, google } or { error: 'stale' | 'server-down' | 'service', action? }.
  */
@@ -181,6 +252,16 @@ export async function decideAction(actionId, decision) {
     return { error: 'server-down' };
   }
 }
+
+/**
+ * A screen task's Stop button / Esc, and the owner's answer to its question (what the owner said or typed;
+ * the server classifies it). answer() gives { ok, result } or null if it couldn't be delivered.
+ */
+export const screenApi = {
+  stop: () => post('/api/screen/stop', {}).catch(() => {}),
+  answer: (id, text, how) => post('/api/screen/decide', { id, answer: String(text || '').slice(0, 300), how })
+    .then((res) => res.json()).catch(() => null),
+};
 
 /** The Activity page (AC-35): { rows } or { error }. */
 export async function activityList() {
@@ -233,6 +314,12 @@ export const alertsApi = {
   act: (key, action) => call('/api/alerts/act', { key, action }),
   brief: (action) => call('/api/alerts/brief', { action }),
 };
+/** The cards of agents Jarvis sent (server/agents/): Stop, Open the result, Dismiss. Each gives { ok } or { error }. */
+export const agentsApi = {
+  stop: (id) => call('/api/agents/stop', { id }),
+  open: (id) => call('/api/agents/open', { id }),
+  dismiss: (id) => call('/api/agents/dismiss', { id }),
+};
 export const remindersApi = {
   list: () => call('/api/reminders/list'),
   change: (id, day, time, text) => call('/api/reminders/change', { id, day, time, text }),
@@ -246,8 +333,16 @@ export const settingsApi = {
   clock: (change) => call('/api/test/clock', change),
   /** Test mode only: pretend this many dollars were spent this month (Step 4b). */
   testSpend: (dollars) => call('/api/test/spend', { dollars }),
+  /** Open Jarvis's own Chrome window (to sign in to sites there): { ok } or { ok: false, line }. */
+  openBrowser: () => call('/api/screen/browser'),
 };
-/** Step 4b: "Continue this month anyway" (only from his click). */
+/** Settings → Websites: the list, the Mac's folder picker, and adding a site (Jarvis copies the folder). */
+export const sitesApi = {
+  list: () => call('/api/sites/list'),
+  choose: () => call('/api/sites/choose'),
+  add: (name, folder) => call('/api/sites/add', { name, folder }),
+};
+/** Step 4b: "Continue this month anyway" (only from the owner's click). */
 export const spendApi = {
   continue: () => call('/api/spend/continue'),
 };

@@ -57,6 +57,7 @@ export function handleMemoryApi(pathname, body, res, ctx, send) {
       case 'delete-conversation': {
         const id = text(body.id, 64);
         const out = memory.deleteConversation(id, { withFacts: body.withFacts === true });
+        ctx.onDeleted?.();
         // If it is a conversation still open in a window, Jarvis stops using it now (AC-21).
         for (const c of sessions.all()) if (c.meta.conversationId === id) { c.clear(); c.meta.conversationId = null; }
         send(res, 200, out);
@@ -65,6 +66,7 @@ export function handleMemoryApi(pathname, body, res, ctx, send) {
       case 'delete-all': {
         if (body.confirm !== 'delete') { send(res, 400, { kind: 'confirm' }); return; }
         const out = memory.deleteAll();
+        ctx.onDeleted?.();
         for (const c of sessions.all()) { c.clear(); c.meta.conversationId = null; c.meta.pendingForget = null; c.meta.lastChangeId = null; }
         send(res, 200, out);
         return;

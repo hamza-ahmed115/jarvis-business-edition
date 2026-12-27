@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { windowsChromePlaces, removeOptions } from '../windows.js';
 
 export const PAGE_TIMEOUT_MS = 10_000;
 export const MAX_PAGE_BYTES = 1_500_000;
@@ -127,8 +128,7 @@ export const MAX_RENDERED_PAGES = 4;
 const CHROME_PLACES = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   path.join(os.homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ...windowsChromePlaces(),
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ];
 /** Where Chrome is on this computer, or '' if it isn't installed in a usual place. */
@@ -152,7 +152,7 @@ export function renderWithChrome(url, { chromePath = findChrome(), run = execFil
     '--virtual-time-budget=8000', '--dump-dom', url];
   return new Promise((resolve) => {
     run(chromePath, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout = '') => {
-      try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* the system cleans temp files */ }
+      try { fs.rmSync(profile, removeOptions()); } catch { /* the system cleans temp files */ }
       resolve(err ? '' : String(stdout).slice(0, MAX_PAGE_BYTES * 2));
     });
   });

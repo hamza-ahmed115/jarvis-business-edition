@@ -56,6 +56,16 @@ export function hudLayout(w, h, { chat = false } = {}) {
   };
 }
 
+/**
+ * The side sheet's width (ux-journeys.html, "One side sheet"): about 600 px from the right, leaving the
+ * HUD at least 320 px; a window too small for both gets the sheet across all of it.
+ */
+export const SHEET = { width: 600, minHud: 320, min: 360 };
+export function sheetWidth(w) {
+  if (w < SHEET.min + SHEET.minHud) return w;
+  return Math.max(SHEET.min, Math.min(SHEET.width, w - SHEET.minHud));
+}
+
 /** How far out a side column reaches from the edge of the window. */
 export const sideReach = (unit) => SIDE * unit;
 
@@ -71,6 +81,13 @@ export function orbFit({ cx, cy, R }, top, bottom) {
   const y = Math.min(bottom - reach, Math.max(top + reach, cy));
   return { cx, cy: y, R: r };
 }
+
+/** The bar's top when it shares the top row: its middle level with the middle of the big clock digits. */
+export const barRowTop = (clockTop, unit, barH) => Math.max(1.8 * unit + 4, clockTop + 1.5 * unit - barH / 2);
+
+/** With no status card, the status line sits just under the orb instead of at the bottom of the window. */
+const LINE_ROOM = 64;
+export const calmBottom = (h, { cy, R, cardBottom }) => Math.max(cardBottom, h - cy - R * ORB_SPAN - LINE_ROOM);
 
 /** Does the bar fit between the title and the clock (centred on the window)? If not it goes below them. */
 export function barFits(barW, w, titleRight, clockLeft) {

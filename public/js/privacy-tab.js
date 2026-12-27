@@ -5,8 +5,9 @@ export const DELETES = [
   'What Jarvis remembers and your past conversations',
   'Reminders and the Activity record',
   'Your About your business page, and your name and business name',
-  'Enquiries found and their draft replies',
+  'Enquiries found, follow-ups and their draft emails',
   'Quotes and website reports',
+  'Files you added, Jarvis’s copies of your websites, your saved agents and their results, what you set on the Autopilot tab, and sign-ins in Jarvis’s own browser',
   'Jarvis’s own logs',
 ];
 export const KEEPS = 'Your keys, your settings (like quiet hours and the spending limit) and this month’s spending total, so the limit keeps protecting you.';
@@ -38,12 +39,12 @@ export function createPrivacyTab() {
       }
       return `
         <h3 class="qh">Where your information stays</h3>
-        <p>Everything Jarvis keeps is in one folder on this computer: what it remembers, past conversations, reminders, the Activity record, your About page, enquiries, quotes and website reports. Your keys are in a settings file on this computer and are never shown in this window.</p>
+        <p>Everything Jarvis keeps is in one folder on this computer: what it remembers, past conversations, files you added, reminders, the Activity record, your About page, enquiries, quotes, website reports, Jarvis’s copies of your websites, your saved agents and their results, follow-ups, and what you set on the Autopilot tab. Your keys are in a settings file on this computer and are never shown in this window.</p>
         <h3 class="qh">What goes out, and to whom</h3>
         <ul class="privlist">
-          <li><b>Claude (Anthropic)</b> writes Jarvis’s answers. With each message it gets what you say or type, what Jarvis remembers and your About page. To find and answer enquiries it gets each email’s sender, subject and preview, and the text of an enquiry you ask it to reply to. Documents you add to the About page go to it once, to write the draft.</li>
+          <li><b>Claude (Anthropic)</b> writes Jarvis’s answers. With each message it gets what you say or type, what Jarvis remembers and your About page. To find and answer enquiries it gets each email’s sender, subject and preview, and the text of an enquiry you ask it to reply to. Documents you add to the About page go to it once, to write the draft. Only the parts of your added files that a question needs go to it. Tasks you ask for in Jarvis’s own browser window send it screenshots of that window; agents you send get their instructions, their brief and what they read; a review of your agents sends it their instructions and latest results. Checking for follow-ups sends it who you emailed, the subject and preview, and your last email when it writes the draft. The Autopilot tab’s buttons send it your recent requests, Jarvis’s answers and your past approval cards. A website job sends it that website’s code.</li>
           <li><b>Google</b>: Jarvis reads your calendar and email through your own Google sign-in. It only sends an email, changes your calendar or saves to Drive after you approve a card.</li>
-          <li><b>ElevenLabs</b> (only if you added its key) gets the words Jarvis speaks, to make the voice. <b>Deepgram</b> (only if you added its key) hears you while you talk to Jarvis.</li>
+          <li><b>ElevenLabs</b> (only if you added its key) gets the words Jarvis speaks, to make the voice. <b>Deepgram</b> (only if you added its key) hears you while you talk to Jarvis, and for a few seconds after Jarvis asks you something (Settings, “Listen after asking”).</li>
           <li><b>Your website</b>: Jarvis reads its public pages, like any visitor, and looks up its renewal date in the public domain register. It never changes the website or fills in its forms.</li>
         </ul>
         <p>Nothing is sent to the person who made Jarvis.</p>

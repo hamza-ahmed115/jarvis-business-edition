@@ -1,7 +1,7 @@
 // Jarvis's memory (Step 2, AC-15 to AC-22): saved facts and past conversations, kept only on
-// this computer as plain JSON files inside data/ (git-ignored, never uploaded):
-//   data/memory/facts.json              the facts Jarvis remembers about the owner
-//   data/conversations/<date-id>.json   one file per conversation: only what was actually said
+// this computer as plain JSON files inside business-data/ (git-ignored, never uploaded):
+//   business-data/memory/facts.json              the facts Jarvis remembers about the owner
+//   business-data/conversations/<date-id>.json   one file per conversation: only what was actually said
 // Folders are private to the owner's Mac account (0700), files too (0600). Every write goes to a
 // temporary file first and is then renamed into place, so a crash never leaves half a file.
 // Nothing here is ever logged.
@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ensurePrivateDir } from './logs.js';
+import { replaceFile } from './windows.js';
 import { cutText } from './text.js';
 
 export const GROUPS = ['About you', 'Preferences', 'Projects', 'People', 'Other'];
@@ -145,7 +146,7 @@ export function createMemoryStore({ root = null, now = () => new Date() } = {}) 
     try {
       privateDir(path.dirname(file));      // a folder that can't be made is a failed save too
       fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      replaceFile(tmp, file);
     } catch (err) {
       try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to tidy */ }
       throw Object.assign(new Error(`could not save memory: ${err.code || err.message}`), { kind: 'save' });

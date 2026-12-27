@@ -1,7 +1,9 @@
 // The Reminders page (AC-38, docs/wireframes/alerts.html 5 and 6): what's coming up, soonest first,
 // each with Edit (time and text in place) and Delete (straight away, with Undo); then the earlier
-// ones. Stored only on this Mac (data/reminders/). Opened from "Reminders" in the controls bar;
+// ones. Stored only on this Mac (business-data/reminders/). Opened from "Reminders" in the controls bar;
 // Esc or Close goes back. The same works by voice ("move the rent one to 10").
+
+import { forThisComputer } from './windows-words.js';
 
 export const CHANGE_ERRORS = {
   past: 'That time has already passed. Pick a later time.',
@@ -47,7 +49,7 @@ export function createRemindersPage({ root, api, onClose = () => {} }) {
   const content = el('div', 'mcontent');
   content.setAttribute('aria-live', 'polite');
   const toasts = el('div', 'mtoasts');
-  const foot = el('p', 'foot', 'Kept only on this Mac. When one is due, Jarvis shows it with a soft chime and says it (silently in quiet hours).');
+  const foot = el('p', 'foot', forThisComputer('Kept only on this Mac. When one is due, Jarvis shows it with a soft chime and says it (silently in quiet hours).'));
   sheet.append(head, content, foot, toasts);
   root.appendChild(sheet);
 

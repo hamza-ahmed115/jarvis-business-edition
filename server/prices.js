@@ -3,7 +3,8 @@
 //
 // Claude: the official price list, https://platform.claude.com/docs/en/about-claude/pricing,
 // checked 2026-12-18. US dollars per million tokens. Jarvis's prompt cache is the 5-minute one
-// (cache_control "ephemeral"), so cache writes use the 5-minute price.
+// (cache_control "ephemeral") for the conversation; the fixed start uses the 1-hour one, priced at
+// 2x input in claudeCost from the API's usage.cache_creation split.
 export const CLAUDE_PRICES_CHECKED = '2026-12-18';
 
 export const CLAUDE_PRICES = {
@@ -21,7 +22,7 @@ export const CLAUDE_PRICES = {
 // estimate errs on the side of stopping early rather than late.
 export const UNKNOWN_MODEL_PRICE = CLAUDE_PRICES['claude-opus-5'];
 
-// The voice services' prices depend on the owner's plan, so these are only defaults he can change in
+// The voice services' prices depend on the owner's plan, so these are only defaults the owner can change in
 // Settings. Checked 2026-12-18 on the public price pages:
 // - ElevenLabs (https://elevenlabs.io/pricing/api): Flash / Turbo voices, $0.04 per 1,000 characters.
 //   Jarvis uses eleven_flash_v2_5 by default.
@@ -31,9 +32,20 @@ export const VOICE_PRICES_CHECKED = '2026-12-18';
 export const DEFAULT_VOICE_PER_1K_CHARS = 0.04;
 export const DEFAULT_LISTEN_PER_MINUTE = 0.0065;
 
+/**
+ * The price list's name for a model id as the API or the Agent SDK reports it: a dated id
+ * ("claude-haiku-5-5-20261015") or one with a context marker ("claude-sonnet-5-5[1m]") is the same model.
+ */
+export function priceModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (CLAUDE_PRICES[m]) return m;
+  const base = m.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+  return CLAUDE_PRICES[base] ? base : m;
+}
+
 /** The prices for one Claude call: by model, and for Haiku 5.5 by how long the prompt was. */
 export function claudePrice(model, promptTokens = 0) {
-  const p = CLAUDE_PRICES[model] || UNKNOWN_MODEL_PRICE;
+  const p = CLAUDE_PRICES[priceModel(model)] || UNKNOWN_MODEL_PRICE;
   return p.long && promptTokens > p.long.over ? p.long : p;
 }
 
@@ -45,8 +57,17 @@ export function claudeCost(model, usage = {}) {
   const n = (k) => (Number.isFinite(usage?.[k]) && usage[k] > 0 ? usage[k] : 0);
   const input = n('input_tokens'), read = n('cache_read_input_tokens'), write = n('cache_creation_input_tokens'), output = n('output_tokens');
   const p = claudePrice(model, input + read + write);
-  return (input * p.input + read * p.cacheRead + write * p.cacheWrite + output * p.output) / 1e6;
+  // 1-hour cache writes cost 2x the input price (5-minute ones p.cacheWrite, 1.25x). The API splits
+  // the writes in usage.cache_creation; without that split every write counts as a 5-minute one.
+  const oneHour = Math.min(write, Number.isFinite(usage?.cache_creation?.ephemeral_1h_input_tokens) ? Math.max(0, usage.cache_creation.ephemeral_1h_input_tokens) : 0);
+  return (input * p.input + read * p.cacheRead + (write - oneHour) * p.cacheWrite + oneHour * p.input * 2 + output * p.output) / 1e6;
 }
+
+// Web searches by Jarvis's own agents (server/agents/) go through Anthropic's web search tool:
+// $10 per 1,000 searches, on top of the tokens (same price list, checked 2026-12-20).
+export const WEB_SEARCH_PER_1K = 10;
+/** Dollars for `n` web searches. */
+export const webSearchCost = (n) => (Math.max(0, Number(n) || 0) / 1000) * WEB_SEARCH_PER_1K;
 
 /** Dollars for speaking `chars` characters with ElevenLabs. */
 export const voiceCost = (chars, per1k = DEFAULT_VOICE_PER_1K_CHARS) => (Math.max(0, chars) / 1000) * per1k;

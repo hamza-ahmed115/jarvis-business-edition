@@ -41,6 +41,18 @@ export async function fakeComplete({ task, content }) {
     const body = `Hi ${name.split(' ')[0]},\n\nThanks for getting in touch. ${price ? `As a guide, ${price.charAt(0).toLowerCase()}${price.slice(1)}. ` : ''}I'd be happy to help: when would suit you for a quick call?\n\nBest wishes,\n${owner}`.trim();
     return { text: body, model: 'fake', usage: {} };
   }
+  if (task === 'agent-review') {
+    // A pretend review: new instructions for the first agent, and a new agent when there is no "checker" yet.
+    const first = /<agent id="([^"]+)" name="([^"]+)"/.exec(text);
+    const now = /Instructions:\n([\s\S]*?)\nRecent jobs/.exec(text)?.[1] || '';
+    return {
+      text: JSON.stringify({
+        summary: first ? 'I read your agents’ instructions and recent work. I have two suggestions.' : 'You have no saved agents yet, so I suggest one to start with.',
+        changes: first ? [{ agent: first[1], problem: 'Its instructions don’t say to check prices against your About page.', evidence: 'A pretend finding from test mode.', instructions: `${now} Check every price against the owner’s notes before using it.`, tools: null, pause: false }] : [],
+        new_agents: [{ name: 'quality checker', job: 'Reads finished work before you do', instructions: 'Read the result you are given. List anything missing, unclear or not backed by a source. Don’t rewrite it.', tools: ['web'], why: 'No agent checks the others’ work before you see it.' }],
+      }), model: 'fake', usage: {},
+    };
+  }
   if (task === 'quote') {
     const customer = /Customer: (.*)/.exec(text)?.[1]?.trim() || 'Customer';
     const job = /Job: (.*)/.exec(text)?.[1]?.trim() || 'the work discussed';
@@ -51,5 +63,29 @@ export async function fakeComplete({ task, content }) {
       model: 'fake', usage: {},
     };
   }
-  return { text: '', model: 'fake', usage: {} };
+  const auto = fakeAutopilot(task, text);
+  return { text: auto === null ? '' : typeof auto === 'string' ? auto : JSON.stringify(auto), model: 'fake', usage: {} };
+}
+
+/** The Autopilot tab's and the follow-ups' written jobs (server/autopilot/). */
+function fakeAutopilot(task, text) {
+  const ids = (re) => [...text.matchAll(re)].map((m) => m[1]);
+  switch (task) {
+    case 'followups':
+      return { waiting: [...text.matchAll(/<email id="([^"]+)">\n[\s\S]*?Subject: (.*)/g)].filter((m) => /quote/i.test(m[2])).map((m) => ({ id: m[1], about: m[2] })) };
+    case 'followup-draft': {
+      const name = (/Their name: (.*)/.exec(text)?.[1]?.trim() || 'there').split(' ')[0];
+      return `Hi ${name},\n\nJust checking you got my last email. Would you like to go ahead, or is there anything you want to ask first? If it isn’t the right time, just say.\n\n${/Sign as: (.*)/.exec(text)?.[1]?.trim() || ''}`.trim();
+    }
+    case 'ahead': {
+      const agent = /^- ([a-z ]+):/m.exec(text)?.[1] || '';
+      return { jobs: [{ title: 'Weekly market round-up', agent, brief: 'Find this week’s news for a small business owner. Give the five things that matter most, each with its source.', days: [1], time: '07:30', asks: ids(/<ask id="([^"]+)"/g) }] };
+    }
+    case 'decide-learn': return { habits: [{ text: 'When an email mentions a price, check it against the About page first', from: ids(/<card id="([^"]+)"/g).slice(0, 3) }] };
+    case 'decide-test': return { answers: ids(/<card id="([^"]+)"/g).map((id) => ({ id, answer: 'yes', why: 'Most cards like this get a yes' })) };
+    case 'second-notes': return { found: ['Some answers opened with a sentence that added nothing.'], notes: 'Start with the answer.\nSay plainly when you don’t know.', tasks: ids(/<ask id="([^"]+)"/g).slice(0, 3) };
+    case 'second-answer': return `A pretend answer to “${text.slice(0, 60)}”.`;
+    case 'second-judge': return { better: 'A', why: 'It gets to the point sooner.' };
+    default: return null;
+  }
 }

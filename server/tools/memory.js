@@ -6,12 +6,13 @@
 // Each tool: { definition, needsApproval, run(input, ctx) -> { result, needsReply, events } }
 // ctx: { store, session: { conversationId, pendingForget, lastChangeId }, newId() }
 
+import { forThisPlatform } from '../windows.js';
 import { GROUPS } from '../memory.js';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 const strList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 20) : []);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const SAVE_FAILED = 'Saving failed. Tell the owner: "I couldn\'t save that to memory. Your Mac may be low on space."';
+const SAVE_FAILED = forThisPlatform('Saving failed. Tell the owner: "I couldn\'t save that to memory. Your Mac may be low on space."');
 
 function saveFailed(err) {
   if (err?.kind !== 'save' && err?.kind !== 'input') throw err;

@@ -2,7 +2,7 @@
 // makes room for whatever is showing (the bar, notices, the "Forget this?" card, the status line).
 // Runs when something changes, never every frame.
 
-import { hudLayout, orbFit, barFits } from './layout.js';
+import { hudLayout, orbFit, barFits, barRowTop, calmBottom, sheetWidth } from './layout.js';
 
 const $ = (id) => document.getElementById(id);
 const GAP = 8;
@@ -14,17 +14,25 @@ export function createStage({ engine, panels, reduced }) {
   const body = document.body;
   const px = (name, value) => body.style.setProperty(name, `${Math.round(value * 10) / 10}px`);
   const slot = (id) => { const r = $(id).getBoundingClientRect(); return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null; };
-  let chatOpen = false;
+  let chatOpen = false, sheetOpen = false;
 
-  function layout({ chat = chatOpen, instant = false } = {}) {
-    chatOpen = chat;
-    const w = window.innerWidth, h = window.innerHeight;
+  // `sheet`: the side sheet is open, so the HUD lays itself out in the window less the sheet's width
+  // (the CSS narrows #hudRoot by the same --sheet-w).
+  function layout({ chat = chatOpen, sheet = sheetOpen, instant = false } = {}) {
+    chatOpen = chat; sheetOpen = sheet;
+    const sheetW = sheet ? sheetWidth(window.innerWidth) : 0;
+    body.classList.toggle('sheet-open', sheet);
+    px('--sheet-w', sheetW);
+    const w = Math.max(1, window.innerWidth - sheetW), h = window.innerHeight;
     const l = hudLayout(w, h, { chat });
     body.classList.toggle('narrow', l.narrow);
     body.classList.toggle('shifted', l.shifted);
     body.classList.toggle('chat-sheet', l.sheet);
     body.style.setProperty('--u', `${l.unit}px`);
-    px('--cx', l.cx); px('--card-w', l.cardW); px('--card-bottom', l.cardBottom); px('--edge', l.edge);
+    px('--cx', l.cx); px('--card-w', l.cardW); 
+    // No status card: the status line moves up under the orb, unless an approval card needs that room.
+    const calm = $('cardBox').offsetHeight === 0 && !l.sheet && !$('stack').querySelector('.approval:not([hidden])');
+    px('--card-bottom', calm ? calmBottom(h, l) : l.cardBottom); px('--edge', l.edge);
     px('--chat-w', l.chatW); px('--buffer-w', l.bufferW); px('--buffer-h', l.bufferH);
 
     const notices = $('notices'), stack = $('stack');
@@ -35,7 +43,8 @@ export function createStage({ engine, panels, reduced }) {
     const headBottom = Math.max(title.bottom, clock.bottom);
     const bar = $('bar');
     const inRow = barFits(bar.offsetWidth, w, title.right, clock.left);
-    const barTop = inRow ? 1.8 * l.unit + GAP : headBottom + GAP;
+    body.classList.toggle('bar-in-row', inRow);
+    const barTop = inRow ? barRowTop(clock.top, l.unit, bar.offsetHeight) : headBottom + GAP;
     const barBottom = barTop + bar.offsetHeight;
     px('--bar-top', barTop);
     px('--chat-top', l.chatTop ?? Math.max(headBottom, inRow ? 0 : barBottom) + 1.5 * GAP);
@@ -46,7 +55,7 @@ export function createStage({ engine, panels, reduced }) {
     const noticeW = Math.min(520, centreW);
     px('--label-w', Math.min(l.cardW + 60, centreW));
     const besideTitle = l.cx - noticeW / 2 > title.right && l.cx + noticeW / 2 < clock.left;
-    const top = (besideTitle ? barBottom : Math.max(barBottom, headBottom)) + GAP;
+    const top = (besideTitle ? barBottom : Math.max(barBottom, headBottom)) + (inRow ? 2 * GAP : GAP);
     px('--notice-w', noticeW); px('--notice-top', top);
 
     // ---- Between them and the status line: the cards, and the orb in what is left.
@@ -66,9 +75,8 @@ export function createStage({ engine, panels, reduced }) {
     px('--tight-y', orbTop - labelTop); px('--tight-h', l.floor - orbTop);
     engine.setLayout({
       w, h, cx: l.cx, cy: l.cy, R: l.R, orb: orbFit(l, orbTop, stackTop),
-      radar: slot('radarSlot'), wave: slot('waveSlot'), instant: instant || reduced(),
+      wave: slot('waveSlot'), instant: instant || reduced(),
     });
-    panels.fill();
     panels.fit();
   }
 
@@ -76,5 +84,5 @@ export function createStage({ engine, panels, reduced }) {
   // Cards, notices and the status line change size with their words: the orb follows.
   const watch = new ResizeObserver(() => layout());
   for (const id of ['stack', 'notices', 'label', 'cardBox', 'bar']) watch.observe($(id));
-  return { layout };
+  return { layout, get sheetOpen() { return sheetOpen; } };
 }

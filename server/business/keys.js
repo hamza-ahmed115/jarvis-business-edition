@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ENV_TEMPLATE } from '../env-template.js';
+import { replaceFile } from '../windows.js';
 
 /**
  * The keys the setup screen accepts, with a light check of their shape so an obvious paste
@@ -82,7 +83,7 @@ export function saveKeys(envPath, keys, { template = ENV_TEMPLATE } = {}) {
   try {
     if (before !== null) fs.writeFileSync(`${envPath}.backup`, before, { mode: 0o600 });
     fs.writeFileSync(tmp, text, { mode: 0o600 });
-    fs.renameSync(tmp, envPath);
+    replaceFile(tmp, envPath);
     fs.chmodSync(envPath, 0o600);
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to tidy */ }

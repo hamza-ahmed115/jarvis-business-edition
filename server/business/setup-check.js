@@ -4,6 +4,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { modelOptions } from '../brain.js';
+import { isWindows, windowsWording } from '../windows.js';
 
 export const CHECK_TIMEOUT_MS = 10_000;
 // The cheapest model, one token out: about a thousandth of a cent. A free key look-up can't tell
@@ -111,10 +112,10 @@ const LEVEL = {
 };
 
 /** One row for the screen: { id, status, level: good|optional|problem, text }. */
-export function checkRow(id, status) {
+export function checkRow(id, status, platform = process.platform) {
   const words = WORDS[id];
   const s = Object.hasOwn(words, status) ? status : 'unreachable';
-  return { id, status: s, level: LEVEL[id](s), text: words[s] };
+  return { id, status: s, level: LEVEL[id](s), text: isWindows(platform) ? windowsWording(words[s]) : words[s] };
 }
 
 /**

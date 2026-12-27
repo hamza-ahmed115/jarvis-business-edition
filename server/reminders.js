@@ -6,8 +6,8 @@
 // change is handled by the calendar maths, never by Claude. A time that can't exist (25:00,
 // 30 February, or 01:30 on the night the clocks go forward) is refused.
 //
-// The store is the owner's own record, like past conversations: data/reminders/reminders.json, on this
-// Mac only (never under data/logs/). Without a root (the tests) it lives in working memory.
+// The store is the owner's own record, like past conversations: business-data/reminders/reminders.json, on this
+// Mac only (never under business-data/logs/). Without a root (the tests) it lives in working memory.
 //
 // A reminder's state:
 //   pending    waiting for its time            showing    its alert card is on screen
@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ensurePrivateDir } from './logs.js';
+import { replaceFile } from './windows.js';
 import { parseDay, dayName, sameDay } from './tools/google.js';
 
 const MINUTE = 60 * 1000;
@@ -158,7 +159,7 @@ export const alertLine = (rem, now = Date.now()) => `It’s ${spokenClock(now)}:
 /**
  * Write a JSON file in Jarvis's data folder: to a temporary name first, then renamed into place
  * (atomic), readable only by the owner's account. Never throws: returns false and logs the error code.
- * Used for data/reminders/ and data/settings.json (server/alerts.js too).
+ * Used for business-data/reminders/ and business-data/settings.json (server/alerts.js too).
  */
 export function writeJsonFile(root, file, data, logs, where) {
   if (!file) return true;
@@ -167,7 +168,7 @@ export function writeJsonFile(root, file, data, logs, where) {
     ensurePrivateDir(root);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    replaceFile(tmp, file);
     return true;
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to tidy */ }
@@ -182,7 +183,7 @@ const KEEP_DONE_MS = 14 * DAY_MS;     // dismissed reminders stay under "Earlier
 const KEEP_DELETED_MS = DAY_MS;       // deleted ones a day (long enough for Undo)
 
 /**
- * @param root  the data folder (data/ or data/test-mode/); null keeps everything in working memory
+ * @param root  the data folder (business-data/ or business-data/test-mode/); null keeps everything in working memory
  * @param now   () => ms (the test clock in test mode)
  */
 export function createReminderStore({ root = null, now = Date.now, logs = null } = {}) {

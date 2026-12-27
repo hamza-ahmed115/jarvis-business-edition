@@ -6,6 +6,7 @@ import { MODES, nextMode } from './chat-mode.js';
 import { lookFor } from './hud.js';
 import { memoryNoteText, sourceText, forgetAlsoText, dayLabel, BLOCKED_MEMORY_TEXT } from './memory-notes.js';
 import { actionNoteText, footerText } from './action-notes.js';
+import { forThisComputer } from './windows-words.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,7 +24,7 @@ export const NAMES = {
 };
 
 // The Thinking line while a Google look-up runs (design-notes.md, "Presence labels").
-export const LOOKUP_LABELS = { calendar: 'Checking your calendar', email: 'Searching your email', send: 'Sending your email', 'calendar-change': 'Updating your calendar' };
+export const LOOKUP_LABELS = { calendar: 'Checking your calendar', email: 'Searching your email', send: 'Sending your email', 'calendar-change': 'Updating your calendar', files: 'Checking your files' };
 
 // How long a finished card (Done, Cancelled) stays under the orb before it tidies itself away.
 // The transcript and the Activity page keep the result.
@@ -131,7 +132,9 @@ function noticeContent(kind, data = {}) {
  * @param engine, panels  the HUD's picture and its text panels (hud.js)
  * @param stage           places everything (stage.js)
  */
-export function createUI({ engine, panels, stage, settings, onAction }) {
+// onNotice(kind, shown): a notice went up or down (the HUD's service lights follow the voice ones).
+// onLatency(ms): a reply's time, as shown under the clock (the HUD counts today's replies).
+export function createUI({ engine, panels, stage, settings, onAction, onNotice = () => {}, onLatency = () => {} }) {
   const body = document.body;
   const tx = $('tx');
   const notices = new Map();
@@ -147,7 +150,7 @@ export function createUI({ engine, panels, stage, settings, onAction }) {
 
   // ---------------------------------------------------------------- state and labels
   function render() {
-    // A card waiting for his answer shows on the presence when Jarvis isn't busy (design-notes:
+    // A card waiting for the owner's answer shows on the presence when Jarvis isn't busy (design-notes:
     // Thinking and Speaking show as normal, then it returns to Waiting for your approval).
     const resting = state === 'idle' || state === 'listening';
     const shown = approvalUp() && resting ? 'approval' : paused && resting ? 'paused' : state;
@@ -603,7 +606,7 @@ export function createUI({ engine, panels, stage, settings, onAction }) {
       tx.appendChild(e); scrollDown();
       setCaption('note', text, false);
     },
-    latency(ms) { $('tLat').textContent = (ms / 1000).toFixed(2) + ' s'; },
+    latency(ms) { $('tLat').textContent = (ms / 1000).toFixed(2) + ' s'; onLatency(ms); },
     // ---- memory (Step 2)
     memoryNote: memNote,
     reminderNote,
@@ -636,14 +639,16 @@ export function createUI({ engine, panels, stage, settings, onAction }) {
       if (kind === 'voice-out') { $('voiceBtn').textContent = 'Voice: text only'; $('voiceBtn').classList.add('warn'); }
       showNotice(kind, data);
       render();
+      onNotice(kind, true);
     },
     clearBanner(kind) {
       if ((kind === 'mic-blocked' && micProblem === 'blocked') || (kind === 'no-mic' && micProblem === 'none')) micProblem = '';
       if (kind === 'voice-out') showVoiceChip();
       hideNotice(kind);
       render();
+      onNotice(kind, false);
     },
-    /** A typed message that couldn't be sent goes back in the box, unless he has started typing again. */
+    /** A typed message that couldn't be sent goes back in the box, unless the owner has started typing again. */
     restoreTyped(text) {
       const inp = $('input');
       if (!inp.value.trim()) inp.value = text;
@@ -697,7 +702,7 @@ export function createUI({ engine, panels, stage, settings, onAction }) {
 
   function showNotice(kind, data) {
     hideNotice(kind, { relayout: false });
-    const c = noticeContent(kind, data);
+    const c = forThisComputer(noticeContent(kind, data));
     const n = el('div', 'notice ticks' + (c.amber ? ' amber' : ''));
     n.setAttribute('role', kind === 'offline' || kind === 'error' ? 'alert' : 'status');
     if (c.who) n.appendChild(el('div', 'who mono', c.who));

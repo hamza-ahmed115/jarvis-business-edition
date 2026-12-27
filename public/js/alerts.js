@@ -1,5 +1,6 @@
 // Alert cards on the page (Step 4a, docs/wireframes/alerts.html): reminders, meeting heads-ups,
-// the morning brief and "While you were away". The server decides what is due and words every card
+// the morning brief and "While you were away"; also the cards of agents Jarvis sent (server/agents/jobs.js:
+// working, with Stop; then done, with Open), which come with the same regular ask. The server decides what is due and words every card
 // (server/alerts.js); this file asks it every few seconds, shows the cards under the top bar, plays a
 // soft chime, has Jarvis say the line at the next quiet moment, and shows a browser notification
 // when the Jarvis tab isn't in front.
@@ -7,7 +8,7 @@
 // Notification permission is only ever asked for from a click: in Settings, or the one-time line
 // on an alert card.
 
-import { alertPlan, headingText, foldedText, NOTIFY_HELP } from './alert-notes.js';
+import { alertPlan, headingText, foldedText, isQuestion, NOTIFY_HELP, SOUND_WAIT_MS } from './alert-notes.js';
 
 export const POLL_MS = 5000;
 const SNOOZED_SHOWN_MS = 2000;           // "Snoozed until 16:10" stays this long (alerts.html 4)
@@ -34,6 +35,14 @@ function audioContext() {
 }
 // Chrome only lets a page make sound after a click or key press: get ready on the first one.
 for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { audioContext()?.resume?.().catch(() => {}); }, { capture: true });
+/** Will Chrome let this page make a sound now? Yes after any click or key press; on a freshly opened page only sometimes. */
+async function soundAllowed() {
+  if (navigator.userActivation?.hasBeenActive) return true;
+  const ctx = audioContext();
+  if (!ctx) return true;                                   // can't tell: try
+  await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => { setTimeout(r, 400); })]);
+  return ctx.state === 'running';
+}
 /** Two soft notes, about half a second. */
 export function chime() {
   const ctx = audioContext();
@@ -65,13 +74,14 @@ export async function askNotifications() {
  * @param settings    { muted, get, set } (chat-mode.js: Chrome's storage, jarvis.* keys only)
  * @param ui          the screen (toast, banner, layout via stage)
  * @param stage       { layout }
+ * @param busyScreen  () => true while setup covers the screen: no question is asked over it
  */
-export function createAlertCards({ notices, api, controller, settings, ui, stage, onSpend = () => {}, openSettings = () => {} }) {
+export function createAlertCards({ notices, api, agents = null, controller, settings, ui, stage, onSpend = () => {}, openSettings = () => {}, busyScreen = () => false }) {
   const box = el('div', 'alerts');
   box.setAttribute('aria-live', 'polite');
   let views = [];               // from the latest ask, newest first
   let away = null;
-  let picked = null;            // an older alert he brought to the top with Show
+  let picked = null;            // an older alert the owner brought to the top with Show
   let shownSig = '';
   const local = new Map();      // key -> a short local state ({ line } after Snooze), until it fades
   let googleShown = null;
@@ -79,13 +89,14 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
 
   /** The alert on top, for spoken answers ("done", "snooze", "yes" to the brief). */
   function topKey() {
+    // Agents' cards aren't answered aloud ("done" is for reminders).
     const v = ordered()[0];
-    return v && v.kind !== 'away' && !local.has(v.key) ? v.key : null;
+    return v && v.kind !== 'away' && v.kind !== 'agent' && !local.has(v.key) ? v.key : null;
   }
   function ordered() {
-    const list = [...views];
+    const list = away ? [...views, away] : [...views];
     if (picked) { const i = list.findIndex((v) => v.key === picked); if (i > 0) list.unshift(...list.splice(i, 1)); }
-    return away ? [...list, away] : list;
+    return list;
   }
 
   // ---------------------------------------------------------------- drawing
@@ -101,7 +112,6 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
     if (rest.length) {
       const older = el('div', 'alfold');
       for (const v of rest) {
-        if (v.kind === 'away') { older.appendChild(card(v)); continue; }
         const row = el('div', 'alrow small');
         row.append(el('span', 'grow', local.get(v.key)?.line || foldedText(v)));
         if (!local.has(v.key)) row.appendChild(button('Show', 'btn xs', () => { picked = v.key; draw(); }));
@@ -172,7 +182,7 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
     return wrap;
   }
 
-  /** The one-time line asking to turn notifications on (only from his click). */
+  /** The one-time line asking to turn notifications on (only from the owner's click). */
   function notifyAsk() {
     if (permission() !== 'default' || settings.get(ASKED_KEY, '') === '1') return null;
     const line = el('div', 'alask small');
@@ -191,6 +201,20 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
   async function press(v, action) {
     // The 80% card's "Change limit" (Step 4b): Settings opens with the limit box; the card stays.
     if (action === 'settings') { openSettings(); return; }
+    // An agent's card: Stop (it says its line when it has stopped), Open its result file, Dismiss.
+    if (action.startsWith('agent-') && agents) {
+      const id = String(v.key).replace(/^agent\|/, '');
+      const out = await agents[action.slice(6)]?.(id);
+      if (action === 'agent-open' && (!out || out.error)) ui.toast('I couldn’t open the result just now. Try again in a moment.');
+      if (action === 'agent-dismiss' && out && !out.error) applied({ key: v.key });
+      void refresh();
+      return;
+    }
+    // Tomorrow's meetings, "Help me prepare": the same as saying it, so Jarvis answers with those meetings in mind.
+    if (action === 'prepare') {
+      if (!controller()?.sendTyped(v.words)) { ui.toast('Jarvis isn’t ready yet. Try again in a moment.'); return; }
+      action = 'dismiss';
+    }
     if (action === 'join' && v.link) window.open(v.link, '_blank', 'noopener,noreferrer');   // then dismissed
     if (action === 'play' || action === 'show') {
       const out = await api.brief(action);
@@ -247,7 +271,7 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
       // A card shrinking to "Snoozed until…" keeps its place until it fades.
       views = [...out.alerts, ...views.filter((x) => local.has(x.key) && !out.alerts.some((y) => y.key === x.key))];
       away = out.away;
-      if (picked && !views.some((v) => v.key === picked)) picked = null;
+      if (picked && !(away && picked === away.key) && !views.some((v) => v.key === picked)) picked = null;
       draw();
       for (const a of out.announce || []) arrived(a, out.alerts.find((v) => v.key === a.key));
       // No heads-ups while Google's login has expired: the usual sign-in notice says so (AC-30).
@@ -258,12 +282,29 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
     }
   }
 
+  /**
+   * Say an alert's line. A question that comes while Chrome still blocks sound is asked at the owner's first click or key
+   * press instead, unless that click answers its card, the card has gone, or it was long ago.
+   */
+  async function sayWhenAllowed(a) {
+    const say = () => { if (!settings.muted && !(isQuestion(a.key) && busyScreen())) controller()?.announce(a.say, { listen: a.listen === true }); };
+    if (!isQuestion(a.key) || await soundAllowed()) { say(); return; }
+    const since = Date.now();
+    const events = ['pointerdown', 'keydown'];
+    const first = (e) => {
+      for (const ev of events) window.removeEventListener(ev, first, { capture: true });
+      const onItsCard = e.target?.closest?.('.alert')?.dataset.key === a.key;
+      if (!onItsCard && Date.now() - since < SOUND_WAIT_MS && views.some((v) => v.key === a.key)) say();
+    };
+    for (const ev of events) window.addEventListener(ev, first, { capture: true });
+  }
+
   /** Something has just come up: chime, voice and notification, as alertPlan says (AC-37, AC-42). */
   function arrived(a, view) {
     const inFront = !document.hidden && document.hasFocus();
     const plan = alertPlan(a, { muted: settings.muted, inFront, permission: permission() });
     if (plan.chime) { try { chime(); } catch { /* no sound: the card is still there */ } }
-    if (plan.voice) controller()?.announce(a.say);
+    if (plan.voice) void sayWhenAllowed(a);
     if (plan.notify && view?.notify) {
       try {
         const n = new Notification(view.notify.title, { body: view.notify.body, silent: plan.notifySilent, tag: a.key });
@@ -279,7 +320,7 @@ export function createAlertCards({ notices, api, controller, settings, ui, stage
     topKey,
     /** A spoken answer handled by the server ("done", "snooze", "yes" to the brief). */
     fromReply(ev) {
-      if (ev.kind === 'acted') applied(ev.result);
+      if (ev.kind === 'acted') { applied(ev.result); controller()?.askSettled(); }
       else if (ev.kind === 'brief') replace(ev.view);
       void refresh();
     },

@@ -4,6 +4,7 @@
 import { setupSteps, openStep } from './setup-steps.js';
 import { getStatus } from './api.js';
 import { microphonePermission } from './voice/mic.js';
+import { forThisComputer } from './windows-words.js';
 
 const CONSOLE_KEYS = 'https://platform.claude.com/settings/keys';
 // Address from Anthropic's rate-limits docs (checked 2026-12-18).
@@ -130,7 +131,7 @@ function micBody(mic) {
     <p class="foot">Still blocked? Open the Apple menu → System Settings → Privacy &amp; Security → Microphone, turn on Google Chrome, then quit and reopen Chrome.</p>
     <div class="btns"><button class="btn primary" data-act="mic-check">Check again</button><button class="btn" data-act="mic-skip">Skip, I’ll type for now</button></div>`;
   return `
-    <p>So you can talk to Jarvis. Chrome will ask you to allow it: click <b>Allow</b>. Jarvis only listens after you press Talk.</p>
+    <p>So you can talk to Jarvis. Chrome will ask you to allow it: click <b>Allow</b>. Jarvis only listens after you press Talk, and for a few seconds after it asks you something (you can turn that off in Settings).</p>
     <div class="btns"><button class="btn primary" data-act="mic-allow">Allow microphone</button><button class="btn" data-act="mic-skip">Skip, I’ll type for now</button></div>`;
 }
 
@@ -180,9 +181,9 @@ export function createSetup({ settings, onDone }) {
     const bodies = {
       owner: () => ownerBody(status.owner, msg),
       claude: () => claudeBody(status.claude, msg),
-      google: () => googleBody(google),
-      voice: () => voiceBody(status.voice, msg),
-      mic: () => micBody(mic),
+      google: () => forThisComputer(googleBody(google)),
+      voice: () => forThisComputer(voiceBody(status.voice, msg)),
+      mic: () => forThisComputer(micBody(mic)),
       ears: () => earsBody(status.voice.ears, msg),
       safety: () => safetyBody(showHow),
     };

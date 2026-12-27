@@ -1,5 +1,5 @@
 // The key names Jarvis reads, with no values. This is the same text as .env.example;
-// it is used to create .env for the owner (on his click in the setup screen) if .env.example
+// it is used to create .env for the owner (on the owner's click in the setup screen) if .env.example
 // is missing. Keep the two in step.
 
 export const ENV_TEMPLATE = `# Jarvis settings. Paste your keys straight after the "=", with no spaces or quotes.

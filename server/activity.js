@@ -1,6 +1,6 @@
 // The Activity record (AC-35, docs/wireframes/activity.html): every action Jarvis proposed, how
 // The owner answered and what happened. The owner's own record, stored only on this computer under
-// data/activity/ (one file a day, like past conversations; never under data/logs/).
+// business-data/activity/ (one file a day, like past conversations; never under business-data/logs/).
 //
 // Append-only: each change to an action adds one line with the whole action as it now stands,
 // and the latest line for an id is the one shown. Nothing here edits or deletes a line, so the
@@ -93,8 +93,62 @@ const FAILED_SHORT = {
   'google-missing': 'Google couldn’t be reached from this computer, so', error: 'Google couldn’t be reached, so',
 };
 
+// A screen task's row: what the owner asked, how it ended, the steps and any approvals.
+const SCREEN_TAGS = { done: 'Done', stopped: 'Stopped', cancelled: 'Cancelled', failed: 'Didn’t work' };
+const SCREEN_ANSWERS = { approve: 'you approved', cancel: 'you cancelled', timeout: 'no answer', stopped: 'stopped' };
+// How the owner answered Jarvis's spoken question (never the owner's words: only the classification is kept).
+const SCREEN_HOW = { voice: ' (said)', typed: ' (typed)' };
+function screenRow(e) {
+  const steps = `${e.steps || 0} step${e.steps === 1 ? '' : 's'}`;
+  const asked = (e.confirms || []).map((c) => `asked at ${hhmm(c.at)} to “${c.step}”: ${SCREEN_ANSWERS[c.answer] || c.answer}${SCREEN_HOW[c.how] || ''}`);
+  return { title: `Screen task · “${e.facts?.task || ''}”`, how: [e.line, steps, ...asked].filter(Boolean).join(' · '), tag: SCREEN_TAGS[e.state] || 'Didn’t work' };
+}
+
+// "42¢" or "$1.37": one part of a website job's cost.
+const centsOrDollars = (d) => (d < 1 ? `${Math.round(d * 100)}¢` : `$${d.toFixed(2)}`);
+/** " (planning 1¢, lead 30¢, team 8¢)" when the job's cost was split (jobs since 2026-12-20). */
+function costParts(c) {
+  if (!c || typeof c !== 'object') return '';
+  const parts = [['planning', c.plan], ['lead', c.lead], ['team', c.team]].filter(([, d]) => typeof d === 'number' && d >= 0.005);
+  return parts.length ? ` (${parts.map(([k, d]) => `${k} ${centsOrDollars(d)}`).join(', ')})` : '';
+}
+
+// A website job's row: the site and the request, the team, the cost, how many files changed and how it
+// ended (server/sites/jobs.js). Never any code.
+const SITE_TAGS = { kept: 'Kept', discarded: 'Not kept', unchanged: 'No changes', stopped: 'Stopped', failed: 'Didn’t work' };
+function siteRow(e) {
+  const team = (e.roles || []).length ? `team: ${e.roles.join(', ')}` : '';
+  const files = e.filesChanged ? `${e.filesChanged} file${e.filesChanged === 1 ? '' : 's'} changed` : '';
+  const cost = typeof e.dollars === 'number' ? `about $${e.dollars.toFixed(2)}${costParts(e.cost)}` : '';
+  const answer = e.answer ? `${SCREEN_ANSWERS[e.answer] || e.answer}${SCREEN_HOW[e.how] || ''}` : '';
+  return { title: `Website job · ${e.facts?.site || ''} · “${e.facts?.request || ''}”`, how: [e.line, team, files, cost, answer].filter(Boolean).join(' · '), tag: SITE_TAGS[e.state] || 'Didn’t work' };
+}
+
+// A website check's row (server/sites/check.js): the site, how many pages and things found, the cost.
+// Never the list itself.
+const CHECK_TAGS = { done: 'Checked', stopped: 'Stopped', failed: 'Didn’t work' };
+function siteCheckRow(e) {
+  const cost = typeof e.dollars === 'number' ? `about $${e.dollars.toFixed(2)}` : '';
+  return { title: `Website check · ${e.facts?.site || ''}`, how: [e.line, cost].filter(Boolean).join(' · '), tag: CHECK_TAGS[e.state] || 'Didn’t work' };
+}
+
+// An agent job's row (server/agents/jobs.js): its role and one-line job, how it ended, searches and cost.
+// Never the brief or the result itself (that is in the job's folder).
+const AGENT_TAGS = { done: 'Done', stopped: 'Stopped', failed: 'Didn’t work', running: 'Working' };
+function agentRow(e) {
+  const searches = e.searches ? `${e.searches} web search${e.searches === 1 ? '' : 'es'}` : '';
+  const cost = typeof e.dollars === 'number' ? `about $${e.dollars.toFixed(2)}` : '';
+  const team = e.parts ? `a lead and ${e.parts} team members` : '';
+  return { title: `Agent · ${e.facts?.role || ''} · “${e.facts?.job || ''}”`, how: [e.state === 'running' ? 'Working on it' : e.line, team, searches, cost].filter(Boolean).join(' · '), tag: AGENT_TAGS[e.state] || 'Didn’t work' };
+}
+
 /** One Activity row in plain words: { title, how, tag }. */
 export function activityRow(e) {
+  if (e.kind === 'agent') return agentRow(e);
+  if (e.kind === 'team') return { title: `${e.facts?.auto ? 'Autopilot' : 'Your agents'} · ${e.facts?.agent || e.facts?.auto || ''}`, how: e.line || '', tag: e.state === 'cancelled' ? 'Not changed' : 'Done' };
+  if (e.kind === 'screen') return screenRow(e);
+  if (e.kind === 'site') return siteRow(e);
+  if (e.kind === 'site-check') return siteCheckRow(e);
   const f = e.facts || {};
   const done = e.state === 'done';
   const title = e.kind === 'email'
@@ -120,6 +174,7 @@ export function activityRow(e) {
     case 'cancelled': {
       const c = e.cancel || {};
       if (c.reason === 'timeout') how = `No answer for 5 minutes · ${nothing}`;
+      else if (c.reason === 'held') how = `${approved} · ${nothing}: ${c.text}`;
       else if (c.reason === 'moved-on') how = `No clear yes at ${hhmm(c.at)} · ${nothing}`;
       else if (c.reason === 'interrupted') how = `Cancelled: interrupted at ${hhmm(c.at)}, before the card was shown · ${nothing}`;
       else if (c.by === 'said') how = `You said “${c.words}” at ${hhmm(c.at)} · ${nothing}`;

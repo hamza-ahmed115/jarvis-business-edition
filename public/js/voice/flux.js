@@ -121,7 +121,7 @@ export function createFluxEar({ connect, tap, clock, settings = FLUX_EAR, report
 
   /** The connection dropped by itself: reconnect once, then hand over to Chrome's listening. */
   function lost() {
-    // Words he was in the middle of are kept: Deepgram's advice is to treat the last update
+    // Words the owner was in the middle of are kept: Deepgram's advice is to treat the last update
     // as final when a stream ends mid-turn.
     const unfinished = turn.open ? turn.text : '';
     const info = turn.open && turn.skip > 0 ? { continues: true } : {};
@@ -220,7 +220,7 @@ export function createFluxEar({ connect, tap, clock, settings = FLUX_EAR, report
     if (ring.length > ringSize) ring.shift();
     const now = clock.now();
     if (level >= settings.wakeLevel) lastVoiceAt = now;
-    if (!sock) {                                         // dozing: resume on his voice
+    if (!sock) {                                         // dozing: resume on the owner's voice
       if (level >= settings.wakeLevel) {
         for (const e of ring) e.seq = null;
         wokeAt = now;

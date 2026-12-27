@@ -408,6 +408,7 @@ export const proposeEmailTool = {
         send: { method: 'gmail users messages send', params: { userId: 'me' }, body: withThread({ raw }) },
         draft: { method: 'gmail users drafts create', params: { userId: 'me' }, body: { message: withThread({ raw }) } },
         check: { messageId },
+        to: to.map((p) => p.address.toLowerCase()), replyTo: replyId || null,      // for the follow-up checks (app.js)
       },
     };
     return showCard(ctx, draft, `${replyId ? 'a reply' : 'an email'} to ${to.map(personText).join(', ')}, subject "${subject}"`, 'propose_email',

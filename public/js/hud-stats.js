@@ -5,6 +5,8 @@
 // Pure: tested in tests/hud-stats.test.js. Stored shape:
 //   { title, items: [{ label, value }] (4 rows, empty rows kept), bar: { label, value } }
 
+import { forThisComputer } from './windows-words.js';
+
 export const STATS_LIMITS = { title: 24, label: 24, value: 16, items: 4 };
 export const DEFAULT_TITLE = 'Key metrics';      // shown (upper case) when no title is typed
 
@@ -149,7 +151,7 @@ export const STATS_WORDS = {
   barText: 'Shown as text only. For a bar, type a percentage (62%) or two numbers (7,400 / 10,000).',
   noLabel: 'Add a label for this value, or clear it. Until then this row isn’t shown.',
   noValue: 'Add a value for this label, or clear it. Until then this row isn’t shown.',
-  saved: 'Saved on this Mac',
+  saved: forThisComputer('Saved on this Mac'),
   notSaved: 'Not saved: Chrome’s storage is switched off for this page.',
 };
 

@@ -115,9 +115,14 @@ export function deepFreeze(o) {
  * @param activity  { record(entry) }
  * @param onNote(sessionId, text)  a line for Claude with their next message ("The owner clicked Approve…")
  * @param onDone(action)           after something really changed (new events get a ref)
+ * @param onPropose(action, old)   a new card, and the open card it takes the place of (or null)
+ * @param before(action)           the last check, after the yes and before Google is asked: null to go on, { hold: why }
+ *                                 to cancel the card with that reason, or { fail: kind } when it couldn't check
+ * @param onEnd(action)            after every try, whatever came of it ('done', 'unknown' or 'failed')
  */
 export function createApprovals({ writer, reader, activity, logs = null, now = Date.now, timeoutMs = APPROVAL_MS, recheckMs = RECHECK_MS,
-  timers = { set: (f, ms) => setTimeout(f, ms), clear: (t) => clearTimeout(t) }, onNote = () => {}, onDone = () => {} } = {}) {
+  timers = { set: (f, ms) => setTimeout(f, ms), clear: (t) => clearTimeout(t) }, onNote = () => {}, onDone = () => {},
+  onPropose = () => {}, before = async () => null, onEnd = () => {} } = {}) {
   const actions = new Map();
   const timeouts = new Map();
   const timedOut = new Map();     // sessionId -> action id that just timed out (for a late "yes")
@@ -177,6 +182,7 @@ export function createApprovals({ writer, reader, activity, logs = null, now = D
       approvals: [], fresh: true, asked: false, updated: !!old, ready: false,
     };
     actions.set(id, a);
+    onPropose(a, old);
     const views = [];
     if (old) {
       if (old.state === 'waiting') { disarm(old); old.state = 'replaced'; old.replacedAt = now(); old.replacedBy = id; save(old); log(old, 'replaced'); }
@@ -225,10 +231,13 @@ export function createApprovals({ writer, reader, activity, logs = null, now = D
     a.approvals.push({ at: now(), by: how.by, words: how.words, button: how.button || (again ? k.retry : a.mode === 'draft' ? 'Save as draft' : k.approve) });
     save(a); log(a, 'approved');
     const started = now();
-    await execute(a);
+    const stop = await Promise.resolve().then(() => before(a)).catch((err) => { logs?.error('approval', err); return { fail: 'error' }; });
+    if (stop?.hold) { a.state = 'cancelled'; a.cancel = { at: now(), reason: 'held', text: String(stop.hold) }; }
+    else if (stop) fail(a, stop.fail);
+    else { await execute(a); onEnd(a); }
     logs?.event?.({ type: 'approval', kind: a.kind, state: a.state, ms: now() - started });
     save(a);
-    const words = a.state === 'done' ? doneWords(a) : failureWords(a, a.state === 'unknown' ? 'unknown' : a.failure);
+    const words = a.state === 'cancelled' ? { say: `I haven’t sent it. ${a.cancel.text}` } : a.state === 'done' ? doneWords(a) : failureWords(a, a.state === 'unknown' ? 'unknown' : a.failure);
     const say = a.state === 'done' && a.result.afterAll ? `It went through after all. ${words.say}` : words.say;
     if (how.by === 'click') {
       onNote(sessionId, `The owner clicked ${a.approvals.at(-1).button} on the approval card for ${aboutText(a)}. Result: ${say}`);
@@ -382,7 +391,8 @@ export function createApprovals({ writer, reader, activity, logs = null, now = D
         break;
       case 'cancelled':
         v.status = 'Cancelled';
-        v.note = a.cancel?.reason === 'timeout' ? `No answer for 5 minutes, so ${k.nothing}.`
+        v.note = a.cancel?.reason === 'held' ? `${cap(k.nothing)}. ${a.cancel.text}`
+          : a.cancel?.reason === 'timeout' ? `No answer for 5 minutes, so ${k.nothing}.`
           : a.cancel?.reason === 'interrupted' ? `Cancelled: interrupted, so ${k.nothing}.` : `${cap(k.nothing)}.`;
         break;
       case 'replaced':
@@ -398,7 +408,7 @@ export function createApprovals({ writer, reader, activity, logs = null, now = D
 
 // ---------------------------------------------------------------- the Activity record (AC-35)
 
-/** What is written to data/activity/: exactly what the card showed and what happened. */
+/** What is written to business-data/activity/: exactly what the card showed and what happened. */
 export function snapshot(a) {
   return {
     id: a.id, kind: a.kind, proposedAt: a.proposedAt, state: a.state, mode: a.mode,
